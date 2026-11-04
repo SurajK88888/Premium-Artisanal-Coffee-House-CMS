@@ -1,0 +1,6 @@
+{
+  "name": "Aroma House – Premium Artisanal Coffee House & CMS",
+  "description": "Immersive artisanal coffee house website featuring an editorial dynamic splash hero, interactive 360-degree cylindrical 3D product carousel, seamless cart & order checkout, and a full content management dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

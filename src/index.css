@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-serif: 'Playfair Display', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #180D09;
+    color: #F5EFE6;
+  }
+
+  h1, h2, h3, .font-serif {
+    font-family: var(--font-serif);
+  }
+}
+
+/* 3D Perspective & Turntable Classes */
+.perspective-1200 {
+  perspective: 1200px;
+  -webkit-perspective: 1200px;
+}
+
+.perspective-1600 {
+  perspective: 1600px;
+  -webkit-perspective: 1600px;
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+  -webkit-transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+/* Glassmorphic Surfaces */
+.glass-panel {
+  background: rgba(36, 21, 15, 0.72);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(214, 166, 106, 0.16);
+  box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.6);
+}
+
+.glass-nav {
+  background: rgba(24, 13, 9, 0.82);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-bottom: 1px solid rgba(214, 166, 106, 0.12);
+}
+
+.glass-card {
+  background: rgba(46, 28, 21, 0.55);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(214, 166, 106, 0.12);
+  transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.glass-card:hover {
+  background: rgba(56, 37, 29, 0.75);
+  border-color: rgba(214, 166, 106, 0.35);
+  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.7), 0 0 24px -4px rgba(214, 166, 106, 0.15);
+}
+
+.glass-pill {
+  background: rgba(214, 166, 106, 0.08);
+  border: 1px solid rgba(214, 166, 106, 0.2);
+  backdrop-filter: blur(8px);
+}
+
+/* Steam & Floating Animations */
+@keyframes floatSlow {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-12px) rotate(3deg);
+  }
+}
+
+@keyframes floatReverse {
+  0%, 100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(10px) rotate(-4deg);
+  }
+}
+
+@keyframes steamDrift {
+  0% {
+    opacity: 0.15;
+    transform: translateY(0) scaleX(1) scaleY(1);
+    filter: blur(14px);
+  }
+  50% {
+    opacity: 0.35;
+    transform: translateY(-28px) scaleX(1.15) scaleY(1.2);
+    filter: blur(20px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-60px) scaleX(1.3) scaleY(1.4);
+    filter: blur(28px);
+  }
+}
+
+.animate-float {
+  animation: floatSlow 7s ease-in-out infinite;
+}
+
+.animate-float-reverse {
+  animation: floatReverse 8.5s ease-in-out infinite;
+}
+
+.animate-steam {
+  animation: steamDrift 6s ease-out infinite;
+}
+
+/* Custom Scrollbar for Luxury Aesthetic */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #180D09;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #38251D;
+  border-radius: 4px;
+  border: 1px solid rgba(214, 166, 106, 0.2);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #76513C;
+}

@@ -1,0 +1,140 @@
+export type ProductCategory = 
+  | 'hot-coffee'
+  | 'cold-coffee'
+  | 'signature'
+  | 'tea'
+  | 'bakery';
+
+export interface Product {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  category: ProductCategory | string;
+  price: number;
+  imageUrl: string;
+  roastLevel?: 'Light' | 'Medium' | 'Medium-Dark' | 'Dark';
+  origin?: string;
+  tastingNotes?: string[];
+  ingredients?: string[];
+  isFeatured?: boolean;
+  isAvailable: boolean;
+  displayOrder: number;
+  calories?: number;
+  badge?: string;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  displayOrder: number;
+  isActive: boolean;
+}
+
+export interface CartItem {
+  product: Product;
+  quantity: number;
+  size?: 'Regular (8oz)' | 'Grande (12oz)' | 'Atelier (16oz)';
+  temperature?: 'Hot' | 'Iced';
+  specialNotes?: string;
+}
+
+export type OrderStatus = 'pending' | 'confirmed' | 'preparing' | 'completed' | 'cancelled';
+
+export interface Order {
+  id: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  deliveryType: 'pickup' | 'delivery';
+  deliveryAddress?: string;
+  items: CartItem[];
+  totalAmount: number;
+  orderStatus: OrderStatus;
+  specialNotes?: string;
+  createdAt: string;
+}
+
+export interface Testimonial {
+  id: string;
+  customerName: string;
+  role: string;
+  review: string;
+  rating: number;
+  imageUrl?: string;
+  isActive: boolean;
+  displayOrder: number;
+}
+
+export interface FeatureCard {
+  id: string;
+  title: string;
+  description: string;
+  iconName: string;
+}
+
+export interface WebsiteContent {
+  heroHeading: string;
+  heroSubheading: string;
+  heroBadge: string;
+  heroCtaPrimary: string;
+  heroCtaSecondary: string;
+  aboutHeading: string;
+  aboutSubheading: string;
+  aboutStory: string;
+  aboutQuote: string;
+  contactEmail: string;
+  contactPhone: string;
+  address: string;
+  openingHoursWeekdays: string;
+  openingHoursWeekends: string;
+  instagramUrl: string;
+  twitterUrl: string;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  name: string;
+  role: 'admin' | 'barista';
+  token: string;
+}
+
+export interface AdminAccount {
+  id: string;
+  email: string;
+  name: string;
+  password: string;
+  role: 'admin' | 'barista';
+  createdAt: string;
+}
+
+export interface CustomerUser {
+  id: string;
+  email: string;
+  name: string;
+  phone?: string;
+  deliveryAddress?: string;
+  preferredRoast?: string;
+  preferredMethod?: string;
+  loyaltyPoints: number;
+  memberTier: 'Atelier Member' | 'Coffee Connoisseur' | 'Master Patron';
+  createdAt: string;
+}
+
+export interface CustomerAccount {
+  id: string;
+  email: string;
+  name: string;
+  password: string;
+  phone?: string;
+  deliveryAddress?: string;
+  preferredRoast?: string;
+  preferredMethod?: string;
+  loyaltyPoints: number;
+  memberTier: 'Atelier Member' | 'Coffee Connoisseur' | 'Master Patron';
+  createdAt: string;
+}
+
