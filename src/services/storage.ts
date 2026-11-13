@@ -10,6 +10,7 @@ import {
   CustomerAccount,
   GuestConversionLog,
   ConversionMergeSource,
+  EmailNotificationLog,
 } from '../types';
 
 const STORAGE_KEYS = {
@@ -23,6 +24,7 @@ const STORAGE_KEYS = {
   CUSTOMER_SESSION: 'aroma_customer_session_v1',
   CUSTOMER_ACCOUNTS: 'aroma_customer_accounts_v1',
   CONVERSION_LOGS: 'aroma_conversion_logs_v1',
+  EMAIL_LOGS: 'aroma_email_logs_v1',
 };
 
 // Initial artisanal products catalog
@@ -565,6 +567,33 @@ export const StorageService = {
     }
 
     return existing;
+  },
+
+  // ORDER CONFIRMATION EMAIL LOGS
+  getEmailLogs(): EmailNotificationLog[] {
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.EMAIL_LOGS);
+      if (!data) return [];
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+
+  addEmailLog(log: EmailNotificationLog): EmailNotificationLog[] {
+    const existing = this.getEmailLogs();
+    const updated = [log, ...existing]
+      .sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime())
+      .slice(0, 200);
+    localStorage.setItem(STORAGE_KEYS.EMAIL_LOGS, JSON.stringify(updated));
+    emitChange();
+    return updated;
+  },
+
+  clearEmailLogs(): void {
+    localStorage.setItem(STORAGE_KEYS.EMAIL_LOGS, JSON.stringify([]));
+    emitChange();
   },
 
   linkGuestOrdersToMember(

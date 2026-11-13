@@ -3,13 +3,17 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import nodemailer from 'nodemailer';
 import {
   validateRegisterPayload,
   validateLoginPayload,
   validateProfilePayload,
   validateOrderPayload,
   normalizeEmail,
+  validateEmail,
 } from './src/utils/validation.ts';
+import { buildOrderConfirmationEmail } from './src/services/orderEmailTemplate.ts';
+import type { EmailDeliveryMode, EmailDeliveryStatus, EmailTriggerSource, Order, WebsiteContent } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -84,7 +88,7 @@ async function startServer() {
   const isProduction = process.env.NODE_ENV === 'production';
 
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '256kb' }));
 
   // Catch malformed JSON payloads cleanly
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
@@ -222,6 +226,140 @@ async function startServer() {
     res.status(200).json({
       success: true,
       sanitized: result.sanitized,
+    });
+  });
+
+  // 6. Automated Order Confirmation Email Notification Service
+  app.post('/api/notifications/order-confirmed', async (req: Request, res: Response) => {
+    const body = req.body || {};
+    const order = body.order as Order | undefined;
+    const storeContent = (body.storeContent || {}) as Partial<WebsiteContent>;
+    const triggerSource: EmailTriggerSource =
+      body.triggerSource === 'manual-resend' ? 'manual-resend' : 'auto-confirm';
+
+    if (!order || typeof order !== 'object' || !order.id) {
+      res.status(400).json({
+        success: false,
+        status: 'failed',
+        error: 'Valid order details are required to compose confirmation email.',
+      });
+      return;
+    }
+
+    const recipientEmail = normalizeEmail(order.customerEmail || '');
+    const emailError = validateEmail(recipientEmail, true);
+    if (emailError) {
+      res.status(400).json({
+        success: false,
+        status: 'failed',
+        error: emailError,
+      });
+      return;
+    }
+
+    const summary = buildOrderConfirmationEmail(
+      {
+        ...order,
+        customerEmail: recipientEmail,
+      },
+      storeContent
+    );
+
+    const fromAddress =
+      process.env.EMAIL_FROM?.trim() ||
+      `Aroma House Roasters <${storeContent.contactEmail?.trim() || 'concierge@aromahouse.com'}>`;
+    const sentAt = new Date().toISOString();
+
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    const smtpHost = process.env.SMTP_HOST?.trim();
+    const smtpUser = process.env.SMTP_USER?.trim();
+    const smtpPass = process.env.SMTP_PASS?.trim();
+    const smtpPort = Number(process.env.SMTP_PORT) || 587;
+    const smtpSecure = process.env.SMTP_SECURE === 'true' || smtpPort === 465;
+
+    let deliveryMode: EmailDeliveryMode = 'preview';
+    let status: EmailDeliveryStatus = 'preview';
+    let providerMessageId: string | undefined;
+    let errorMessage: string | undefined;
+
+    if (resendKey) {
+      deliveryMode = 'resend';
+      try {
+        const resendRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: fromAddress,
+            to: [recipientEmail],
+            subject: summary.subject,
+            html: summary.htmlBody,
+            text: summary.textBody,
+          }),
+        });
+        const resendData = (await resendRes.json().catch(() => ({}))) as { id?: string; message?: string };
+        if (!resendRes.ok) {
+          throw new Error(resendData.message || `Resend returned HTTP ${resendRes.status}`);
+        }
+        status = 'sent';
+        providerMessageId = resendData.id;
+      } catch (err: any) {
+        status = 'failed';
+        errorMessage = err?.message || 'Resend delivery failed.';
+      }
+    } else if (smtpHost && smtpUser && smtpPass) {
+      deliveryMode = 'smtp';
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpSecure,
+          auth: {
+            user: smtpUser,
+            pass: smtpPass,
+          },
+        });
+        const info = await transporter.sendMail({
+          from: fromAddress,
+          to: recipientEmail,
+          subject: summary.subject,
+          html: summary.htmlBody,
+          text: summary.textBody,
+        });
+        status = 'sent';
+        providerMessageId = info.messageId;
+      } catch (err: any) {
+        status = 'failed';
+        errorMessage = err?.message || 'SMTP mail transport failed.';
+      }
+    }
+
+    const log = {
+      id: `mail-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      orderId: order.id,
+      recipientEmail,
+      recipientName: order.customerName || 'Valued Guest',
+      subject: summary.subject,
+      deliveryMode,
+      status,
+      triggerSource,
+      providerMessageId,
+      errorMessage,
+      subtotal: summary.subtotal,
+      taxAmount: summary.taxAmount,
+      grandTotal: summary.grandTotal,
+      itemCount: summary.itemCount,
+      htmlBody: summary.htmlBody,
+      textBody: summary.textBody,
+      sentAt,
+    };
+
+    res.status(status === 'failed' ? 502 : 200).json({
+      success: status !== 'failed',
+      error: errorMessage,
+      log,
     });
   });
 

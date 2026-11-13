@@ -167,5 +167,32 @@ export interface GuestConversionLog {
   source: ConversionMergeSource;
 }
 
+export type EmailDeliveryStatus = 'sent' | 'preview' | 'failed';
+
+export type EmailDeliveryMode = 'resend' | 'smtp' | 'preview';
+
+export type EmailTriggerSource = 'auto-confirm' | 'manual-resend';
+
+export interface EmailNotificationLog {
+  id: string;
+  orderId: string;
+  recipientEmail: string;
+  recipientName: string;
+  subject: string;
+  deliveryMode: EmailDeliveryMode;
+  status: EmailDeliveryStatus;
+  triggerSource: EmailTriggerSource;
+  providerMessageId?: string;
+  errorMessage?: string;
+  subtotal: number;
+  taxAmount: number;
+  grandTotal: number;
+  itemCount: number;
+  htmlBody: string;
+  textBody: string;
+  sentAt: string;
+}
+
+
 
 

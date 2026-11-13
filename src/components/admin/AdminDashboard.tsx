@@ -24,9 +24,13 @@ import {
   ArrowRightLeft,
   Clock,
   Printer,
+  Mail,
+  Send,
+  CheckCircle2,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { OrderInvoiceModal } from './OrderInvoiceModal';
+import { EmailPreviewModal } from './EmailPreviewModal';
 import {
   Product,
   Category,
@@ -35,6 +39,7 @@ import {
   WebsiteContent,
   ConversionMergeSource,
   AdminAccount,
+  EmailNotificationLog,
 } from '../../types';
 import { StorageService } from '../../services/storage';
 import {
@@ -56,18 +61,22 @@ export const AdminDashboard: React.FC = () => {
     categories,
     orders,
     conversionLogs,
+    emailLogs,
+    sendingEmailOrderIds,
     content,
     saveProduct,
     deleteProduct,
     saveCategory,
     deleteCategory,
     updateOrderStatus,
+    resendOrderConfirmationEmail,
+    clearEmailLogs,
     saveContent,
     refreshData,
     addToast,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'categories' | 'orders' | 'cms' | 'settings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'categories' | 'orders' | 'emails' | 'cms' | 'settings'>('overview');
 
   // Product Modal State
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -77,14 +86,17 @@ export const AdminDashboard: React.FC = () => {
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
-  // Selected Order Detail Modal & Invoice Preview Modal
+  // Selected Order Detail Modal, Invoice Preview Modal & Email Preview Modal
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [previewEmailLog, setPreviewEmailLog] = useState<EmailNotificationLog | null>(null);
 
-  // Order status filter
+  // Order status filter & search filters
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [productSearch, setProductSearch] = useState<string>('');
   const [conversionSearch, setConversionSearch] = useState<string>('');
+  const [emailStatusFilter, setEmailStatusFilter] = useState<'all' | 'sent' | 'preview' | 'failed'>('all');
+  const [emailSearch, setEmailSearch] = useState<string>('');
 
   // Editable CMS State
   const [cmsForm, setCmsForm] = useState<WebsiteContent>({ ...content });
@@ -248,6 +260,26 @@ export const AdminDashboard: React.FC = () => {
     );
   });
 
+  // Filtered Email Notification Logs
+  const filteredEmailLogs = emailLogs.filter((log) => {
+    if (emailStatusFilter !== 'all' && log.status !== emailStatusFilter) return false;
+    if (!emailSearch.trim()) return true;
+    const q = emailSearch.trim().toLowerCase();
+    return (
+      log.recipientEmail.toLowerCase().includes(q) ||
+      log.recipientName.toLowerCase().includes(q) ||
+      log.orderId.toLowerCase().includes(q)
+    );
+  });
+
+  const handleResendConfirmationEmail = async (orderId: string) => {
+    const newLog = await resendOrderConfirmationEmail(orderId);
+    if (newLog && previewEmailLog && previewEmailLog.orderId === orderId) {
+      setPreviewEmailLog(newLog);
+    }
+    return newLog;
+  };
+
   const getConversionSourceLabel = (source: ConversionMergeSource) => {
     switch (source) {
       case 'checkout-conversion':
@@ -410,6 +442,7 @@ export const AdminDashboard: React.FC = () => {
             { id: 'products', label: `Products (${products.length})`, icon: ShoppingBag },
             { id: 'categories', label: `Categories (${categories.length})`, icon: Layers },
             { id: 'orders', label: `Orders (${orders.length})`, icon: RefreshCw },
+            { id: 'emails', label: `Email Logs (${emailLogs.length})`, icon: Mail },
             { id: 'cms', label: 'Website CMS', icon: FileText },
             { id: 'settings', label: 'Backup & Settings', icon: Settings },
           ].map((tab) => {
@@ -975,7 +1008,263 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 5: WEBSITE CMS */}
+        {/* TAB 5: CONFIRMATION EMAIL NOTIFICATION LOGS */}
+        {activeTab === 'emails' && (
+          <div className="space-y-6">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="glass-panel p-5 rounded-2xl border border-[#D6A66A]/20 space-y-1.5">
+                <span className="text-[11px] uppercase font-mono tracking-wider text-[#D9C5AE]/70">
+                  Total Notifications
+                </span>
+                <div className="font-serif text-3xl font-semibold text-[#F5EFE6] tabular-nums">
+                  {emailLogs.length}
+                </div>
+                <div className="text-xs text-[#D9C5AE]/60 font-mono">
+                  Order confirmations recorded
+                </div>
+              </div>
+
+              <div className="glass-panel p-5 rounded-2xl border border-[#D6A66A]/20 space-y-1.5">
+                <span className="text-[11px] uppercase font-mono tracking-wider text-[#D9C5AE]/70">
+                  Sent Live
+                </span>
+                <div className="font-serif text-3xl font-semibold text-emerald-300 tabular-nums">
+                  {emailLogs.filter((l) => l.status === 'sent').length}
+                </div>
+                <div className="text-xs text-[#D9C5AE]/60 font-mono">
+                  Dispatched via SMTP / Resend
+                </div>
+              </div>
+
+              <div className="glass-panel p-5 rounded-2xl border border-[#D6A66A]/20 space-y-1.5">
+                <span className="text-[11px] uppercase font-mono tracking-wider text-[#D9C5AE]/70">
+                  Preview Captures
+                </span>
+                <div className="font-serif text-3xl font-semibold text-[#D6A66A] tabular-nums">
+                  {emailLogs.filter((l) => l.status === 'preview').length}
+                </div>
+                <div className="text-xs text-[#D9C5AE]/60 font-mono">
+                  Inspectable HTML templates
+                </div>
+              </div>
+
+              <div className="glass-panel p-5 rounded-2xl border border-[#D6A66A]/20 space-y-1.5">
+                <span className="text-[11px] uppercase font-mono tracking-wider text-[#D9C5AE]/70">
+                  Failed Attempts
+                </span>
+                <div className="font-serif text-3xl font-semibold text-rose-300 tabular-nums">
+                  {emailLogs.filter((l) => l.status === 'failed').length}
+                </div>
+                <div className="text-xs text-[#D9C5AE]/60 font-mono">
+                  Eligible for manual resend
+                </div>
+              </div>
+            </div>
+
+            {/* Filter & Search Toolbar */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                {(['all', 'sent', 'preview', 'failed'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setEmailStatusFilter(status)}
+                    className={`px-3 py-1.5 rounded-lg uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                      emailStatusFilter === status
+                        ? 'bg-[#D6A66A] text-[#180D09] font-bold'
+                        : 'glass-card text-[#D9C5AE] hover:text-[#F5EFE6]'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative w-full sm:w-64">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#D9C5AE]/40" />
+                  <input
+                    type="text"
+                    placeholder="Filter by email, name, or order #..."
+                    value={emailSearch}
+                    onChange={(e) => setEmailSearch(e.target.value)}
+                    className="w-full text-xs pl-8 pr-3 py-2 bg-[#24150F] border border-[#D6A66A]/25 rounded-lg text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none focus:border-[#D6A66A]"
+                  />
+                </div>
+
+                {emailLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearEmailLogs}
+                    className="px-3 py-2 text-xs font-mono text-[#D9C5AE] hover:text-rose-300 glass-card border border-[#D6A66A]/20 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Clear Log
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Notification Table / Empty States */}
+            {emailLogs.length === 0 ? (
+              <div className="glass-panel p-10 rounded-2xl border border-[#D6A66A]/20 text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-[#D6A66A]/15 border border-[#D6A66A]/30 text-[#D6A66A] flex items-center justify-center mx-auto">
+                  <Mail className="w-5 h-5" />
+                </div>
+                <h3 className="font-serif text-xl text-[#F5EFE6]">No Confirmation Emails Dispatched Yet</h3>
+                <p className="text-xs text-[#D9C5AE]/75 max-w-md mx-auto leading-relaxed">
+                  Confirmation emails trigger automatically when an administrator updates an order status to{' '}
+                  <span className="text-[#D6A66A] font-semibold">Confirmed</span>, including itemized drinks,
+                  8% tax, and grand total.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('orders')}
+                  className="px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Go to Orders Queue
+                </button>
+              </div>
+            ) : filteredEmailLogs.length === 0 ? (
+              <div className="glass-panel p-8 rounded-2xl border border-[#D6A66A]/20 text-center space-y-3">
+                <p className="text-xs font-mono text-[#D9C5AE]/80">
+                  No email notifications match your current filter or search query.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmailStatusFilter('all');
+                    setEmailSearch('');
+                  }}
+                  className="px-4 py-2 text-xs font-mono text-[#D6A66A] hover:underline cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              </div>
+            ) : (
+              <div className="glass-panel rounded-2xl border border-[#D6A66A]/20 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#24150F]/80 text-[#D9C5AE]/70 font-mono uppercase tracking-wider border-b border-[#D6A66A]/15">
+                      <tr>
+                        <th className="py-3 px-4">Order</th>
+                        <th className="py-3 px-4">Recipient</th>
+                        <th className="py-3 px-4">Trigger &amp; Mode</th>
+                        <th className="py-3 px-4 text-right">Order Summary</th>
+                        <th className="py-3 px-4">Delivery Status</th>
+                        <th className="py-3 px-4">Sent Timestamp</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#D6A66A]/10 font-mono">
+                      {filteredEmailLogs.map((log) => {
+                        const matchedOrder = orders.find((o) => o.id === log.orderId);
+                        const isResendingRow = sendingEmailOrderIds.includes(log.orderId);
+
+                        return (
+                          <tr key={log.id} className="hover:bg-[#38251D]/30 transition-colors">
+                            <td className="py-3 px-4">
+                              {matchedOrder ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrder(matchedOrder)}
+                                  className="font-bold text-[#D6A66A] hover:underline cursor-pointer tabular-nums"
+                                >
+                                  #{log.orderId}
+                                </button>
+                              ) : (
+                                <span className="font-bold text-[#D6A66A] tabular-nums">#{log.orderId}</span>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-4">
+                              <div className="text-[#F5EFE6] font-semibold">{log.recipientName}</div>
+                              <div className="text-[11px] text-[#D9C5AE]/70">{log.recipientEmail}</div>
+                            </td>
+
+                            <td className="py-3 px-4">
+                              <div className="text-[#F5EFE6]">
+                                {log.triggerSource === 'auto-confirm' ? 'Auto on Confirm' : 'Manual Resend'}
+                              </div>
+                              <div className="text-[10px] uppercase text-[#D9C5AE]/60">
+                                Via {log.deliveryMode}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-4 text-right tabular-nums">
+                              <div className="font-bold text-[#F5EFE6]">${log.grandTotal.toFixed(2)}</div>
+                              <div className="text-[10px] text-[#D9C5AE]/60">
+                                {log.itemCount} {log.itemCount === 1 ? 'item' : 'items'} · incl. 8% tax
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-4">
+                              {log.status === 'sent' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-emerald-950/80 text-emerald-300 border border-emerald-500/30 whitespace-nowrap">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Sent</span>
+                                </span>
+                              ) : log.status === 'failed' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-rose-950/80 text-rose-300 border border-rose-500/30 whitespace-nowrap">
+                                  <AlertCircle className="w-3 h-3" />
+                                  <span>Failed</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-amber-950/70 text-[#D6A66A] border border-[#D6A66A]/30 whitespace-nowrap">
+                                  <Eye className="w-3 h-3" />
+                                  <span>Preview</span>
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-4 text-[11px] text-[#D9C5AE]/75 tabular-nums whitespace-nowrap">
+                              {new Date(log.sentAt).toLocaleString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </td>
+
+                            <td className="py-3 px-4 text-right">
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewEmailLog(log)}
+                                  className="px-2.5 py-1 text-[11px] font-mono text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/35 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>Preview</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={isResendingRow || !matchedOrder}
+                                  onClick={() => handleResendConfirmationEmail(log.orderId)}
+                                  title={matchedOrder ? `Resend confirmation email for #${log.orderId}` : 'Order record unavailable'}
+                                  className="px-2.5 py-1 text-[11px] font-mono text-[#F5EFE6] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] disabled:opacity-50 border border-[#D6A66A]/25 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                                >
+                                  {isResendingRow ? (
+                                    <RefreshCw className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Send className="w-3 h-3" />
+                                  )}
+                                  <span>{isResendingRow ? 'Sending' : 'Resend'}</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 6: WEBSITE CMS */}
         {activeTab === 'cms' && (
           <form onSubmit={handleSaveCmsSubmit} className="glass-panel p-6 sm:p-8 rounded-3xl border border-[#D6A66A]/20 space-y-6">
             <div className="flex items-center justify-between border-b border-[#D6A66A]/15 pb-4">
@@ -1920,25 +2209,68 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="pt-2 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedOrder(null);
-                    setInvoiceOrder(activeSelectedOrder);
-                  }}
-                  className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print Invoice</span>
-                </button>
-                <button
-                  onClick={() => setSelectedOrder(null)}
-                  className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl cursor-pointer"
-                >
-                  Close View
-                </button>
-              </div>
+              {(() => {
+                const isSendingEmail = sendingEmailOrderIds.includes(activeSelectedOrder.id);
+                const latestOrderEmail = emailLogs.find((l) => l.orderId === activeSelectedOrder.id);
+
+                return (
+                  <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
+                    {latestOrderEmail && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedOrder(null);
+                          setPreviewEmailLog(latestOrderEmail);
+                        }}
+                        className="px-3.5 py-2 text-xs font-mono text-[#D9C5AE] hover:text-[#D6A66A] bg-[#24150F] border border-[#D6A66A]/25 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>View Email</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={isSendingEmail}
+                      onClick={() => handleResendConfirmationEmail(activeSelectedOrder.id)}
+                      className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] disabled:opacity-60 border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {isSendingEmail ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Mail className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isSendingEmail
+                          ? 'Sending...'
+                          : latestOrderEmail
+                          ? 'Resend Email'
+                          : 'Send Email'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedOrder(null);
+                        setInvoiceOrder(activeSelectedOrder);
+                      }}
+                      className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print Invoice</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrder(null)}
+                      className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl cursor-pointer whitespace-nowrap"
+                    >
+                      Close View
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         );
@@ -1950,6 +2282,14 @@ export const AdminDashboard: React.FC = () => {
         storeContent={content}
         onClose={() => setInvoiceOrder(null)}
         onNotify={addToast}
+      />
+
+      {/* CONFIRMATION EMAIL PREVIEW MODAL */}
+      <EmailPreviewModal
+        log={previewEmailLog}
+        onClose={() => setPreviewEmailLog(null)}
+        onResend={handleResendConfirmationEmail}
+        isResending={Boolean(previewEmailLog && sendingEmailOrderIds.includes(previewEmailLog.orderId))}
       />
       {/* ADMIN ACCOUNT REVOKE CONFIRMATION MODAL */}
       {pendingDeleteAdmin && (

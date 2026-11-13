@@ -11,8 +11,11 @@ import {
   CustomerUser,
   AccountRole,
   GuestConversionLog,
+  EmailNotificationLog,
+  EmailTriggerSource,
 } from '../types';
 import { StorageService, hashPassword, verifyPassword } from '../services/storage';
+import { dispatchOrderConfirmationEmailApi } from '../services/emailApi';
 import {
   syncOrderToSupabase,
   fetchOrdersFromSupabase,
@@ -54,6 +57,8 @@ interface AppContextType {
   categories: Category[];
   orders: Order[];
   conversionLogs: GuestConversionLog[];
+  emailLogs: EmailNotificationLog[];
+  sendingEmailOrderIds: string[];
   content: WebsiteContent;
   testimonials: Testimonial[];
   cart: CartItem[];
@@ -116,6 +121,8 @@ interface AppContextType {
     specialNotes?: string;
   }) => Order;
   updateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  resendOrderConfirmationEmail: (orderId: string) => Promise<EmailNotificationLog | null>;
+  clearEmailLogs: () => void;
   saveProduct: (prod: Product) => void;
   deleteProduct: (id: string) => void;
   saveCategory: (cat: Category) => void;
@@ -134,6 +141,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [categories, setCategories] = useState<Category[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [conversionLogs, setConversionLogs] = useState<GuestConversionLog[]>([]);
+  const [emailLogs, setEmailLogs] = useState<EmailNotificationLog[]>([]);
+  const [sendingEmailOrderIds, setSendingEmailOrderIds] = useState<string[]>([]);
   const [content, setContent] = useState<WebsiteContent>(StorageService.getWebsiteContent());
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   
@@ -200,6 +209,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCategories(StorageService.getCategories());
     setOrders(StorageService.getOrders());
     setConversionLogs(StorageService.getConversionLogs());
+    setEmailLogs(StorageService.getEmailLogs());
     setContent(StorageService.getWebsiteContent());
     setTestimonials(StorageService.getTestimonials());
     setCurrentUser(StorageService.getCurrentUser());
@@ -916,7 +926,68 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return newOrder;
   };
 
+  const dispatchConfirmationEmail = useCallback(
+    async (order: Order, triggerSource: EmailTriggerSource): Promise<EmailNotificationLog | null> => {
+      if (!order || !order.customerEmail) {
+        addToast(`Cannot send confirmation email for #${order?.id || ''}: missing recipient email.`, 'error');
+        return null;
+      }
+
+      setSendingEmailOrderIds((prev) => (prev.includes(order.id) ? prev : [...prev, order.id]));
+      try {
+        const latestContent = StorageService.getWebsiteContent();
+        const result = await dispatchOrderConfirmationEmailApi(order, latestContent, triggerSource);
+        StorageService.addEmailLog(result.log);
+        refreshData();
+
+        if (result.log.status === 'sent') {
+          addToast(`Confirmation email sent to ${result.log.recipientEmail}`, 'success');
+        } else if (result.log.status === 'preview') {
+          addToast(
+            `Confirmation email logged for ${result.log.recipientEmail} (Preview Mode)`,
+            'success'
+          );
+        } else {
+          addToast(
+            `Confirmation email failed for ${result.log.recipientEmail}: ${result.error || 'Delivery error'}`,
+            'error'
+          );
+        }
+
+        return result.log;
+      } finally {
+        setSendingEmailOrderIds((prev) => prev.filter((id) => id !== order.id));
+      }
+    },
+    [addToast, refreshData]
+  );
+
+  const resendOrderConfirmationEmail = useCallback(
+    async (orderId: string): Promise<EmailNotificationLog | null> => {
+      const targetOrder =
+        orders.find((o) => o.id === orderId) ||
+        StorageService.getOrders().find((o) => o.id === orderId);
+      if (!targetOrder) {
+        addToast(`Order #${orderId} was not found.`, 'error');
+        return null;
+      }
+      return dispatchConfirmationEmail(targetOrder, 'manual-resend');
+    },
+    [orders, dispatchConfirmationEmail, addToast]
+  );
+
+  const clearEmailLogs = useCallback(() => {
+    StorageService.clearEmailLogs();
+    refreshData();
+    addToast('Email notification log cleared', 'info');
+  }, [refreshData, addToast]);
+
   const updateOrderStatus = (orderId: string, status: OrderStatus) => {
+    const previousOrder =
+      orders.find((o) => o.id === orderId) ||
+      StorageService.getOrders().find((o) => o.id === orderId);
+    const wasAlreadyConfirmed = previousOrder?.orderStatus === 'confirmed';
+
     let updatedOrder = StorageService.updateOrderStatus(orderId, status);
 
     // If the order's email matches a registered Member account, link it automatically
@@ -941,6 +1012,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     refreshData();
     addToast(`Order #${orderId} marked as ${status}`, 'info');
+
+    // Trigger automated confirmation email when order transitions to confirmed
+    if (status === 'confirmed' && !wasAlreadyConfirmed && updatedOrder) {
+      dispatchConfirmationEmail(updatedOrder, 'auto-confirm').catch((err) => {
+        console.warn('Automated confirmation email dispatch warning:', err);
+      });
+    }
 
     if (isSupabaseConfigured()) {
       (async () => {
@@ -1011,6 +1089,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         categories,
         orders,
         conversionLogs,
+        emailLogs,
+        sendingEmailOrderIds,
         content,
         testimonials,
         cart,
@@ -1048,6 +1128,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         refreshData,
         submitOrder,
         updateOrderStatus,
+        resendOrderConfirmationEmail,
+        clearEmailLogs,
         saveProduct,
         deleteProduct,
         saveCategory,
