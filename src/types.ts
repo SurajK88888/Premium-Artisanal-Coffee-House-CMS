@@ -45,6 +45,9 @@ export type OrderStatus = 'pending' | 'confirmed' | 'preparing' | 'completed' | 
 
 export interface Order {
   id: string;
+  customerId?: string;
+  customerRole?: 'Guest' | 'Member';
+  isGuest?: boolean;
   customerName: string;
   customerEmail: string;
   customerPhone: string;
@@ -93,6 +96,8 @@ export interface WebsiteContent {
   instagramUrl: string;
   twitterUrl: string;
 }
+
+export type AccountRole = 'Admin' | 'Member' | 'Guest';
 
 export interface AdminUser {
   id: string;

@@ -705,7 +705,22 @@ export const AdminDashboard: React.FC = () => {
                             {new Date(ord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </div>
                         </td>
-                        <td className="py-3 px-4 font-medium text-[#F5EFE6]">{ord.customerName}</td>
+                        <td className="py-3 px-4 font-medium text-[#F5EFE6]">
+                          <div className="flex items-center gap-2">
+                            <span>{ord.customerName}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] uppercase font-bold border ${
+                                ord.customerRole === 'Member' || ord.isGuest === false || Boolean(ord.customerId)
+                                  ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-amber-950/70 text-[#D6A66A] border-[#D6A66A]/30'
+                              }`}
+                            >
+                              {ord.customerRole === 'Member' || ord.isGuest === false || Boolean(ord.customerId)
+                                ? 'Member'
+                                : 'Guest'}
+                            </span>
+                          </div>
+                        </td>
                         <td className="py-3 px-4 text-[#D9C5AE]/80">
                           <div>{ord.customerPhone}</div>
                           <div className="text-[10px] text-[#D9C5AE]/50">{ord.customerEmail}</div>
@@ -1591,98 +1606,124 @@ export const AdminDashboard: React.FC = () => {
       )}
 
       {/* ORDER DETAILS MODAL */}
-      {selectedOrder && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
-          onClick={() => setSelectedOrder(null)}
-        >
+      {(() => {
+        const activeSelectedOrder = selectedOrder
+          ? orders.find((o) => o.id === selectedOrder.id) || selectedOrder
+          : null;
+        if (!activeSelectedOrder) return null;
+        const isMemberOrder =
+          activeSelectedOrder.customerRole === 'Member' ||
+          activeSelectedOrder.isGuest === false ||
+          Boolean(activeSelectedOrder.customerId);
+
+        return (
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg glass-panel rounded-3xl p-6 sm:p-7 border border-[#D6A66A]/30 space-y-4"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in"
+            onClick={() => setSelectedOrder(null)}
           >
-            <div className="flex items-center justify-between border-b border-[#D6A66A]/15 pb-3">
-              <div>
-                <span className="text-xs font-mono text-[#D6A66A] font-bold">Order Details</span>
-                <h3 className="font-serif text-xl text-[#F5EFE6]">#{selectedOrder.id}</h3>
-              </div>
-              <button
-                onClick={() => setSelectedOrder(null)}
-                className="p-1 text-[#D9C5AE] hover:text-[#D6A66A]"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3 font-mono text-xs">
-              <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
-                <span className="text-[#D9C5AE]/70">Customer:</span>
-                <span className="text-[#F5EFE6] font-semibold">{selectedOrder.customerName}</span>
-              </div>
-
-              <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
-                <span className="text-[#D9C5AE]/70">Phone:</span>
-                <span className="text-[#F5EFE6]">{selectedOrder.customerPhone}</span>
-              </div>
-
-              <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
-                <span className="text-[#D9C5AE]/70">Email:</span>
-                <span className="text-[#F5EFE6]">{selectedOrder.customerEmail}</span>
-              </div>
-
-              <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
-                <span className="text-[#D9C5AE]/70">Fulfillment:</span>
-                <span className="capitalize text-[#D6A66A]">{selectedOrder.deliveryType}</span>
-              </div>
-
-              {selectedOrder.deliveryAddress && (
-                <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
-                  <span className="text-[#D9C5AE]/70">Address:</span>
-                  <span className="text-[#F5EFE6] max-w-[200px] text-right">{selectedOrder.deliveryAddress}</span>
-                </div>
-              )}
-
-              {selectedOrder.specialNotes && (
-                <div className="p-3 bg-[#24150F] rounded-lg border border-[#D6A66A]/20">
-                  <span className="block text-[10px] text-[#D6A66A] uppercase">Barista Instructions:</span>
-                  <p className="text-xs text-[#D9C5AE] italic mt-0.5">"{selectedOrder.specialNotes}"</p>
-                </div>
-              )}
-
-              {/* Items List */}
-              <div className="space-y-2 pt-2">
-                <span className="text-[11px] text-[#D6A66A] uppercase">Ordered Items</span>
-                {selectedOrder.items.map((item, idx) => (
-                  <div key={idx} className="flex justify-between items-center text-xs">
-                    <div>
-                      <span className="font-semibold text-[#F5EFE6]">{item.quantity}× {item.product.name}</span>
-                      <span className="block text-[10px] text-[#D9C5AE]/60">
-                        {item.size || 'Grande'} · {item.temperature || 'Hot'}
-                      </span>
-                    </div>
-                    <span className="font-bold text-[#F5EFE6]">
-                      ${(item.product.price * item.quantity).toFixed(2)}
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg glass-panel rounded-3xl p-6 sm:p-7 border border-[#D6A66A]/30 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-[#D6A66A]/15 pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-mono text-[#D6A66A] font-bold">Order Details</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono uppercase font-bold border ${
+                        isMemberOrder
+                          ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/30'
+                          : 'bg-amber-950/70 text-[#D6A66A] border-[#D6A66A]/30'
+                      }`}
+                    >
+                      {isMemberOrder ? 'Member' : 'Guest'}
                     </span>
                   </div>
-                ))}
+                  <h3 className="font-serif text-xl text-[#F5EFE6]">#{activeSelectedOrder.id}</h3>
+                </div>
+                <button
+                  onClick={() => setSelectedOrder(null)}
+                  className="p-1 text-[#D9C5AE] hover:text-[#D6A66A]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div className="flex justify-between text-sm font-bold text-[#F5EFE6] pt-3 border-t border-[#D6A66A]/20">
-                <span>Total Amount:</span>
-                <span className="text-[#D6A66A]">${selectedOrder.totalAmount.toFixed(2)}</span>
-              </div>
-            </div>
+              <div className="space-y-3 font-mono text-xs">
+                <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
+                  <span className="text-[#D9C5AE]/70">Customer:</span>
+                  <span className="text-[#F5EFE6] font-semibold">{activeSelectedOrder.customerName}</span>
+                </div>
 
-            <div className="pt-2 flex justify-end">
-              <button
-                onClick={() => setSelectedOrder(null)}
-                className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl"
-              >
-                Close View
-              </button>
+                <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
+                  <span className="text-[#D9C5AE]/70">Phone:</span>
+                  <span className="text-[#F5EFE6]">{activeSelectedOrder.customerPhone}</span>
+                </div>
+
+                <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
+                  <span className="text-[#D9C5AE]/70">Email:</span>
+                  <span className="text-[#F5EFE6]">{activeSelectedOrder.customerEmail}</span>
+                </div>
+
+                <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
+                  <span className="text-[#D9C5AE]/70">Fulfillment:</span>
+                  <span className="capitalize text-[#D6A66A]">{activeSelectedOrder.deliveryType}</span>
+                </div>
+
+                {activeSelectedOrder.deliveryAddress && (
+                  <div className="flex justify-between border-b border-[#D6A66A]/10 pb-2">
+                    <span className="text-[#D9C5AE]/70">Address:</span>
+                    <span className="text-[#F5EFE6] max-w-[200px] text-right">
+                      {activeSelectedOrder.deliveryAddress}
+                    </span>
+                  </div>
+                )}
+
+                {activeSelectedOrder.specialNotes && (
+                  <div className="p-3 bg-[#24150F] rounded-lg border border-[#D6A66A]/20">
+                    <span className="block text-[10px] text-[#D6A66A] uppercase">Barista Instructions:</span>
+                    <p className="text-xs text-[#D9C5AE] italic mt-0.5">"{activeSelectedOrder.specialNotes}"</p>
+                  </div>
+                )}
+
+                {/* Items List */}
+                <div className="space-y-2 pt-2">
+                  <span className="text-[11px] text-[#D6A66A] uppercase">Ordered Items</span>
+                  {activeSelectedOrder.items.map((item, idx) => (
+                    <div key={idx} className="flex justify-between items-center text-xs">
+                      <div>
+                        <span className="font-semibold text-[#F5EFE6]">
+                          {item.quantity}× {item.product.name}
+                        </span>
+                        <span className="block text-[10px] text-[#D9C5AE]/60">
+                          {item.size || 'Grande'} · {item.temperature || 'Hot'}
+                        </span>
+                      </div>
+                      <span className="font-bold text-[#F5EFE6]">
+                        ${(item.product.price * item.quantity).toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-between text-sm font-bold text-[#F5EFE6] pt-3 border-t border-[#D6A66A]/20">
+                  <span>Total Amount:</span>
+                  <span className="text-[#D6A66A]">${activeSelectedOrder.totalAmount.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  onClick={() => setSelectedOrder(null)}
+                  className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl"
+                >
+                  Close View
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

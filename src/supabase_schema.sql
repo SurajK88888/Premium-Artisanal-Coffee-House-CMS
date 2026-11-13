@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS public.products (
 -- 3. ORDERS TABLE
 CREATE TABLE IF NOT EXISTS public.orders (
   id TEXT PRIMARY KEY,
+  customer_id TEXT,
+  customer_role TEXT NOT NULL DEFAULT 'Guest' CHECK (customer_role IN ('Guest', 'Member')),
+  is_guest BOOLEAN NOT NULL DEFAULT true,
   customer_name TEXT NOT NULL,
   customer_email TEXT NOT NULL,
   customer_phone TEXT NOT NULL,
@@ -52,6 +55,9 @@ CREATE TABLE IF NOT EXISTS public.orders (
   special_notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_id TEXT;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_role TEXT NOT NULL DEFAULT 'Guest';
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT true;
 
 -- 4. ORDER ITEMS TABLE
 CREATE TABLE IF NOT EXISTS public.order_items (
@@ -178,6 +184,24 @@ BEGIN
   ) THEN
     CREATE UNIQUE INDEX profiles_email_unique_idx ON public.profiles (email);
   END IF;
+
+  -- Index orders by email for fast guest-to-member linking
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_indexes
+    WHERE schemaname = 'public' AND tablename = 'orders' AND indexname = 'orders_customer_email_idx'
+  ) THEN
+    CREATE INDEX orders_customer_email_idx ON public.orders (lower(customer_email));
+  END IF;
+
+  -- Backfill any existing guest orders whose email already matches a registered Member
+  UPDATE public.orders o
+  SET
+    customer_id = c.id,
+    customer_role = 'Member',
+    is_guest = false
+  FROM public.customers c
+  WHERE lower(o.customer_email) = lower(c.email)
+    AND (o.customer_id IS NULL OR o.customer_role <> 'Member' OR o.is_guest = true);
 END $$;
 
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS name TEXT;

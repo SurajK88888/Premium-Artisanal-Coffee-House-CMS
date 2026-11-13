@@ -24,6 +24,7 @@ import {
   validateOrderPayload,
 } from '../utils/validation';
 import { validateOrderOnServer } from '../services/validationApi';
+import { useCheckoutAccountSync } from '../hooks/useCheckoutAccountSync';
 
 export const CheckoutModal: React.FC = () => {
   const {
@@ -35,6 +36,8 @@ export const CheckoutModal: React.FC = () => {
     submitOrder,
     registerCustomer,
     currentCustomer,
+    userRole,
+    syncCustomerAccount,
   } = useApp();
 
   const [deliveryType, setDeliveryType] = useState<'pickup' | 'delivery'>('pickup');
@@ -59,6 +62,15 @@ export const CheckoutModal: React.FC = () => {
   const [isCreatingAccount, setIsCreatingAccount] = useState(false);
   const [guestAccountError, setGuestAccountError] = useState<string | null>(null);
   const [guestAccountCreated, setGuestAccountCreated] = useState(false);
+
+  const { isSyncingAccount, isAccountSynced } = useCheckoutAccountSync({
+    orderedAsGuest,
+    guestAccountCreated,
+    completedOrder,
+    currentCustomer,
+    userRole,
+    syncCustomerAccount,
+  });
 
   const isGuest = !currentCustomer;
 
@@ -253,6 +265,7 @@ export const CheckoutModal: React.FC = () => {
         password: guestPassword.trim(),
         phone: completedOrder.customerPhone,
         deliveryAddress: completedOrder.deliveryAddress,
+        sourceOrderId: completedOrder.id,
       });
       setIsCreatingAccount(false);
 
@@ -369,10 +382,15 @@ export const CheckoutModal: React.FC = () => {
               {orderedAsGuest && (
                 <div className="max-w-md mx-auto text-left">
                   {guestAccountCreated ? (
-                    <div className="p-5 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 space-y-2 animate-in fade-in duration-200">
-                      <div className="flex items-center gap-2 text-emerald-300 font-semibold text-sm">
-                        <Award className="w-5 h-5 shrink-0" />
-                        <span>Member Account Created · +100 Welcome Beans Awarded!</span>
+                    <div className="p-5 rounded-2xl bg-emerald-950/60 border border-emerald-500/40 space-y-2.5 animate-in fade-in duration-200">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 text-emerald-300 font-semibold text-sm">
+                          <Award className="w-5 h-5 shrink-0" />
+                          <span>Member Account Created · +100 Welcome Beans Awarded!</span>
+                        </div>
+                        <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-400/40">
+                          {isSyncingAccount ? 'Syncing Session...' : isAccountSynced ? `Role: ${userRole} · Synced` : `Role: ${userRole}`}
+                        </span>
                       </div>
                       <p className="text-xs text-[#D9C5AE]/90 font-light">
                         Welcome to Aroma House, {completedOrder.customerName}. You are now signed in with{' '}

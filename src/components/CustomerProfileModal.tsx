@@ -31,6 +31,10 @@ import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
 import { fetchCustomerOrders, isSupabaseConfigured } from '../services/supabase';
 import {
+  CHECKOUT_GUEST_REGISTERED_EVENT,
+  POST_REGISTRATION_SYNC_EVENT,
+} from '../hooks/useCheckoutAccountSync';
+import {
   validateName,
   validateEmail,
   validatePhone,
@@ -121,44 +125,68 @@ export const CustomerProfileModal: React.FC = () => {
     }
   }, [currentCustomer, customerName, customerEmail]);
 
+  // Track last loaded key so initial open / customer switch shows spinner while live updates refresh silently
+  const lastLoadKeyRef = React.useRef<string | null>(null);
+
   // Load orders from Supabase / Storage
-  const loadOrders = useCallback(async (emailToSearch: string, silent = false) => {
+  const loadOrders = useCallback(async (emailToSearch: string, silent = false): Promise<Order[]> => {
     if (!silent) setIsLoading(true);
     try {
       const res = await fetchCustomerOrders(emailToSearch);
       setCustomerOrders(res.orders);
       setIsUsingSupabase(res.isUsingSupabase);
       if (res.orders.length > 0) {
-        setExpandedOrderId((prev) => prev || res.orders[0].id);
+        setExpandedOrderId((prev) =>
+          prev && res.orders.some((o) => o.id === prev) ? prev : res.orders[0].id
+        );
+      } else {
+        setExpandedOrderId(null);
       }
+      return res.orders;
     } catch (e) {
       console.error('Failed to fetch orders', e);
+      return [];
     } finally {
       if (!silent) setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (isProfileOpen) {
-      const targetEmail = currentCustomer?.email || emailInput || customerEmail || 'claire.b@example.com';
-      loadOrders(targetEmail);
+    if (!isProfileOpen) {
+      lastLoadKeyRef.current = null;
+      return;
     }
-  }, [isProfileOpen, currentCustomer, loadOrders, globalOrders]);
+    const targetEmail = currentCustomer?.email || customerEmail || 'claire.b@example.com';
+    const key = `${targetEmail.toLowerCase()}:${currentCustomer?.id || 'guest'}`;
+    const isSameContext = lastLoadKeyRef.current === key;
+    lastLoadKeyRef.current = key;
+    loadOrders(targetEmail, isSameContext);
+  }, [isProfileOpen, currentCustomer, customerEmail, loadOrders, globalOrders]);
 
-  // Live poll while order history is open so Admin status updates appear automatically
+  // Live poll & listen for checkout account sync while profile modal is open
   useEffect(() => {
-    if (!isProfileOpen || activeTab !== 'history') return;
+    if (!isProfileOpen) return;
     if (!currentCustomer && authMode !== 'guest') return;
 
-    const targetEmail = currentCustomer?.email || emailInput || customerEmail;
+    const targetEmail = currentCustomer?.email || customerEmail;
     if (!targetEmail) return;
 
+    const handleAccountSyncEvent = () => {
+      loadOrders(targetEmail, true);
+    };
+
+    window.addEventListener(CHECKOUT_GUEST_REGISTERED_EVENT, handleAccountSyncEvent);
+    window.addEventListener(POST_REGISTRATION_SYNC_EVENT, handleAccountSyncEvent);
     const intervalId = window.setInterval(() => {
       loadOrders(targetEmail, true);
     }, 5000);
 
-    return () => window.clearInterval(intervalId);
-  }, [isProfileOpen, activeTab, currentCustomer, authMode, emailInput, customerEmail, loadOrders]);
+    return () => {
+      window.removeEventListener(CHECKOUT_GUEST_REGISTERED_EVENT, handleAccountSyncEvent);
+      window.removeEventListener(POST_REGISTRATION_SYNC_EVENT, handleAccountSyncEvent);
+      window.clearInterval(intervalId);
+    };
+  }, [isProfileOpen, currentCustomer, authMode, customerEmail, loadOrders]);
 
   if (!isProfileOpen) return null;
 
@@ -356,6 +384,7 @@ export const CustomerProfileModal: React.FC = () => {
     setIsSubmittingAuth(true);
 
     try {
+      const registeredEmail = authEmail.trim().toLowerCase();
       const res = await registerCustomer({
         name: authName,
         email: authEmail,
@@ -381,7 +410,11 @@ export const CustomerProfileModal: React.FC = () => {
         setAuthPhone('');
         setAuthAddress('');
         clearAuthValidation();
-        setActiveTab('rewards');
+        const linkedOrders = await loadOrders(registeredEmail, true);
+        const hasLinkedOrders =
+          linkedOrders.length > 0 ||
+          globalOrders.some((o) => o.customerEmail.toLowerCase() === registeredEmail);
+        setActiveTab(hasLinkedOrders ? 'history' : 'rewards');
       }
     } catch (err: any) {
       setIsSubmittingAuth(false);
@@ -493,6 +526,7 @@ export const CustomerProfileModal: React.FC = () => {
         password: guestConvertPassword.trim(),
         phone: sourceOrder.customerPhone,
         deliveryAddress: sourceOrder.deliveryAddress,
+        sourceOrderId: sourceOrder.id,
       });
       setIsConvertingGuest(false);
       if (!res.success) {
@@ -507,6 +541,7 @@ export const CustomerProfileModal: React.FC = () => {
         setGuestConvertPassword('');
         setGuestConvertTouched(false);
         setActiveTab('history');
+        await loadOrders(sourceOrder.customerEmail, true);
       }
     } catch (err: any) {
       setIsConvertingGuest(false);
@@ -1297,6 +1332,10 @@ export const CustomerProfileModal: React.FC = () => {
                         const isExpanded = expandedOrderId === order.id;
                         const badge = getStatusBadge(order.orderStatus);
                         const step = getStatusStep(order.orderStatus);
+                        const isMemberOrder =
+                          order.customerRole === 'Member' ||
+                          order.isGuest === false ||
+                          Boolean(order.customerId);
 
                         return (
                           <div
@@ -1313,9 +1352,18 @@ export const CustomerProfileModal: React.FC = () => {
                               className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer select-none"
                             >
                               <div className="space-y-1">
-                                <div className="flex items-center gap-3">
+                                <div className="flex flex-wrap items-center gap-2.5">
                                   <span className="font-mono text-sm font-bold text-[#F5EFE6]">
                                     Order #{order.id}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono uppercase border ${
+                                      isMemberOrder
+                                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/35'
+                                        : 'bg-amber-950/60 text-[#D6A66A] border-[#D6A66A]/30'
+                                    }`}
+                                  >
+                                    {isMemberOrder ? 'Member' : 'Guest'}
                                   </span>
                                   <span
                                     className={`px-2.5 py-0.5 rounded-full text-[11px] font-mono border flex items-center gap-1.5 ${badge.classes}`}

@@ -1,10 +1,13 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { Product, Category, Order, WebsiteContent, Testimonial, CartItem, AdminUser, OrderStatus, CustomerUser } from '../types';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
+import { Product, Category, Order, WebsiteContent, Testimonial, CartItem, AdminUser, OrderStatus, CustomerUser, AccountRole } from '../types';
 import { StorageService, hashPassword, verifyPassword } from '../services/storage';
 import {
   syncOrderToSupabase,
   fetchOrdersFromSupabase,
+  fetchCustomerOrders,
+  fetchHistoricalGuestOrdersByEmail,
   updateOrderStatusInSupabase,
+  linkGuestOrdersToMemberInSupabase,
   subscribeToOrderUpdates,
   isSupabaseConfigured,
   syncCustomerToSupabase,
@@ -18,6 +21,13 @@ import {
   validateAdminLoginOnServer,
   validateProfileOnServer,
 } from '../services/validationApi';
+import {
+  CHECKOUT_GUEST_REGISTERED_EVENT,
+  POST_REGISTRATION_SYNC_EVENT,
+  emitPostRegistrationSync,
+  type CheckoutGuestRegisteredDetail,
+  type PostRegistrationSyncDetail,
+} from '../hooks/useCheckoutAccountSync';
 
 interface Toast {
   id: string;
@@ -53,6 +63,11 @@ interface AppContextType {
   customerName: string;
   setCustomerName: (name: string) => void;
   currentCustomer: CustomerUser | null;
+  userRole: AccountRole;
+  syncCustomerAccount: (options?: {
+    sourceOrder?: Order | null;
+    email?: string;
+  }) => Promise<CustomerUser | null>;
   loginCustomer: (
     email: string,
     pass: string
@@ -63,7 +78,8 @@ interface AppContextType {
     password: string;
     phone?: string;
     deliveryAddress?: string;
-  }) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
+    sourceOrderId?: string;
+  }) => Promise<{ success: boolean; user?: CustomerUser; error?: string; fieldErrors?: Record<string, string> }>;
   updateCustomerProfile: (
     updates: Partial<CustomerUser>
   ) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
@@ -158,9 +174,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   });
   const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const lastAccountSyncKeyRef = useRef<string | null>(null);
+  const inFlightPostRegSyncRef = useRef<Map<string, Promise<number>>>(new Map());
+  const lastCompletedPostRegSyncRef = useRef<{ key: string; at: number } | null>(null);
+
+  const userRole: AccountRole = currentUser ? 'Admin' : currentCustomer ? 'Member' : 'Guest';
 
   // Load and refresh state from StorageService
-  const refreshData = () => {
+  const refreshData = useCallback(() => {
     setProducts(StorageService.getProducts());
     setCategories(StorageService.getCategories());
     setOrders(StorageService.getOrders());
@@ -168,7 +189,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setTestimonials(StorageService.getTestimonials());
     setCurrentUser(StorageService.getCurrentUser());
     setCurrentCustomer(StorageService.getCustomerSession());
-  };
+  }, []);
 
   useEffect(() => {
     refreshData();
@@ -246,17 +267,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const addToast = (message: string, type: 'success' | 'info' | 'error' = 'success') => {
+  const removeToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const addToast = useCallback((message: string, type: 'success' | 'info' | 'error' = 'success') => {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       removeToast(id);
     }, 4000);
-  };
-
-  const removeToast = (id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  };
+  }, [removeToast]);
 
   const addToCart = (
     product: Product,
@@ -392,9 +413,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const valid = await verifyPassword(cleanEmail, cleanPass, localMatch.password);
       if (valid) {
         const user = StorageService.setCustomerSession(localMatch);
+        const linkedLocal = StorageService.linkGuestOrdersToMember(user.email, user.id);
         setCurrentCustomer(user);
         setCustomerEmail(user.email);
         setCustomerName(user.name);
+        if (isSupabaseConfigured()) {
+          linkGuestOrdersToMemberInSupabase(user.email, user.id, linkedLocal)
+            .then(() => fetchCustomerOrders(user.email))
+            .then(() => refreshData())
+            .catch(console.warn);
+        }
+        refreshData();
         addToast(`Welcome back, ${user.name}!`, 'success');
         return { success: true };
       }
@@ -430,9 +459,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           localStorage.setItem('aroma_customer_session_v1', JSON.stringify(localUser));
           localStorage.setItem('aroma_customer_email_v1', localUser.email);
           localStorage.setItem('aroma_customer_name_v1', localUser.name);
+          const linkedLocal = StorageService.linkGuestOrdersToMember(localUser.email, localUser.id);
           setCurrentCustomer(localUser);
           setCustomerEmail(localUser.email);
           setCustomerName(localUser.name);
+          if (isSupabaseConfigured()) {
+            linkGuestOrdersToMemberInSupabase(localUser.email, localUser.id, linkedLocal)
+              .then(() => fetchCustomerOrders(localUser.email))
+              .then(() => refreshData())
+              .catch(console.warn);
+          }
+          refreshData();
           addToast(`Welcome back, ${localUser.name}!`, 'success');
           return { success: true };
         }
@@ -459,7 +496,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     password: string;
     phone?: string;
     deliveryAddress?: string;
-  }): Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }> => {
+    sourceOrderId?: string;
+  }): Promise<{ success: boolean; user?: CustomerUser; error?: string; fieldErrors?: Record<string, string> }> => {
     // 1. Server-side validation & Supabase database email uniqueness check
     const serverCheck = await validateRegistrationOnServer(data);
     if (!serverCheck.success) {
@@ -508,7 +546,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setCustomerEmail(res.user.email);
       setCustomerName(res.user.name);
 
-      // Persist account to Supabase `customers` and `profiles` tables
+      // Persist account in Supabase `customers` and `profiles` tables before syncing historical guest orders
       if (isSupabaseConfigured()) {
         const synced = await syncCustomerToSupabase({
           ...res.user,
@@ -519,8 +557,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
       }
 
+      // Emit 'post-registration-sync' so the auth provider fetches and re-assigns historical guest orders to res.user.id
+      emitPostRegistrationSync({
+        userId: res.user.id,
+        email: res.user.email,
+        name: res.user.name,
+        sourceOrderId: data.sourceOrderId,
+      });
+
+      const syncKey = `${res.user.id}:${res.user.email.trim().toLowerCase()}`;
+      const pendingSync = inFlightPostRegSyncRef.current.get(syncKey);
+      if (pendingSync) {
+        await pendingSync;
+      }
+
+      refreshData();
       addToast(`Welcome to Aroma House, ${res.user.name}! +100 Welcome Points awarded!`, 'success');
-      return { success: true };
+      return { success: true, user: res.user };
     }
 
     const errMsg = res.error || 'Registration failed';
@@ -576,7 +629,206 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
 
+  const syncCustomerAccount = useCallback(
+    async (options?: { sourceOrder?: Order | null; email?: string }): Promise<CustomerUser | null> => {
+      const targetEmail = (options?.email || options?.sourceOrder?.customerEmail || '').trim().toLowerCase();
+      const accounts = StorageService.getCustomerAccounts();
+      const session = StorageService.getCustomerSession();
+      const matchedAccount =
+        (targetEmail ? accounts.find((a) => a.email.toLowerCase() === targetEmail) : undefined) ||
+        (session ? accounts.find((a) => a.id === session.id || a.email.toLowerCase() === session.email.toLowerCase()) : undefined);
+
+      const syncDedupeKey = `${matchedAccount?.id || session?.id || targetEmail}:${options?.sourceOrder?.id || 'session'}`;
+      if (lastAccountSyncKeyRef.current === syncDedupeKey && session) {
+        setCurrentCustomer(session);
+        return session;
+      }
+      lastAccountSyncKeyRef.current = syncDedupeKey;
+
+      let activeCustomer: CustomerUser | null = null;
+      if (matchedAccount) {
+        activeCustomer = StorageService.setCustomerSession({
+          ...matchedAccount,
+          role: 'customer',
+          user_row: 'customer',
+          memberTier: matchedAccount.memberTier || 'Atelier Member',
+        });
+      } else if (session) {
+        activeCustomer = StorageService.setCustomerSession({
+          ...session,
+          password: '',
+          role: 'customer',
+          user_row: 'customer',
+          memberTier: session.memberTier || 'Atelier Member',
+        });
+      }
+
+      if (!activeCustomer) {
+        return null;
+      }
+
+      // Immediately update React session state & contact fields so role becomes 'Member'
+      setCurrentCustomer(activeCustomer);
+      setCustomerEmail(activeCustomer.email);
+      setCustomerName(activeCustomer.name);
+
+      // Transition all matching guest orders locally to the Member record
+      const linkedLocalOrders = StorageService.linkGuestOrdersToMember(activeCustomer.email, activeCustomer.id);
+
+      if (isSupabaseConfigured()) {
+        try {
+          if (matchedAccount) {
+            await syncCustomerToSupabase({
+              ...matchedAccount,
+              role: 'customer',
+            });
+          }
+
+          if (options?.sourceOrder) {
+            await syncOrderToSupabase({
+              ...options.sourceOrder,
+              customerId: activeCustomer.id,
+              customerRole: 'Member',
+              isGuest: false,
+            });
+          }
+
+          await linkGuestOrdersToMemberInSupabase(activeCustomer.email, activeCustomer.id, linkedLocalOrders);
+
+          const remoteCustomer = await fetchCustomerFromSupabase(activeCustomer.email);
+          if (remoteCustomer) {
+            const reconciled = StorageService.upsertCustomerAccount({
+              ...matchedAccount,
+              ...remoteCustomer,
+              password: matchedAccount?.password || remoteCustomer.password || '',
+              role: 'customer',
+              user_row: 'customer',
+            });
+            activeCustomer = StorageService.setCustomerSession({
+              ...reconciled,
+              password: matchedAccount?.password || remoteCustomer.password || '',
+              role: 'customer',
+              user_row: 'customer',
+            });
+            setCurrentCustomer(activeCustomer);
+          }
+
+          await fetchCustomerOrders(activeCustomer.email);
+        } catch (err) {
+          console.warn('Automatic Member account sync warning:', err);
+        }
+      }
+
+      refreshData();
+      return activeCustomer;
+    },
+    [refreshData]
+  );
+
+  const runPostRegistrationSync = useCallback(
+    (detail: PostRegistrationSyncDetail): Promise<number> => {
+      const cleanEmail = (detail?.email || '').trim().toLowerCase();
+      const userId = (detail?.userId || '').trim();
+      if (!cleanEmail || !userId) {
+        return Promise.resolve(0);
+      }
+
+      const syncKey = `${userId}:${cleanEmail}`;
+      const existingPromise = inFlightPostRegSyncRef.current.get(syncKey);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const lastCompleted = lastCompletedPostRegSyncRef.current;
+      if (lastCompleted && lastCompleted.key === syncKey && Date.now() - lastCompleted.at < 3000) {
+        return Promise.resolve(0);
+      }
+
+      const syncPromise = (async (): Promise<number> => {
+        try {
+          const { allOrders, guestOrders } = await fetchHistoricalGuestOrdersByEmail(cleanEmail, userId);
+
+          const ordersToReassign = [...guestOrders];
+          if (detail.sourceOrderId) {
+            const sourceOrd = allOrders.find((o) => o.id === detail.sourceOrderId);
+            if (sourceOrd && !ordersToReassign.some((o) => o.id === sourceOrd.id)) {
+              ordersToReassign.push(sourceOrd);
+            }
+          }
+
+          // Re-assign historical guest orders to the new user's profile ID only (no retroactive loyalty points)
+          const linkedLocalOrders = StorageService.linkGuestOrdersToMember(cleanEmail, userId, allOrders);
+
+          if (isSupabaseConfigured()) {
+            const ordersForRemote =
+              ordersToReassign.length > 0 ? ordersToReassign : linkedLocalOrders;
+            await linkGuestOrdersToMemberInSupabase(cleanEmail, userId, ordersForRemote);
+            await fetchCustomerOrders(cleanEmail);
+          }
+
+          refreshData();
+
+          const syncedCount = ordersToReassign.length;
+          lastCompletedPostRegSyncRef.current = { key: syncKey, at: Date.now() };
+
+          if (syncedCount > 0) {
+            addToast(
+              `Synced ${syncedCount} historical guest ${syncedCount === 1 ? 'order' : 'orders'} to your Member profile.`,
+              'success'
+            );
+          }
+
+          return syncedCount;
+        } catch (err) {
+          console.warn('post-registration-sync failed:', err);
+          return 0;
+        } finally {
+          inFlightPostRegSyncRef.current.delete(syncKey);
+        }
+      })();
+
+      inFlightPostRegSyncRef.current.set(syncKey, syncPromise);
+      return syncPromise;
+    },
+    [refreshData, addToast]
+  );
+
+  // Listen for 'post-registration-sync' events across all sign-up and guest conversion flows
+  useEffect(() => {
+    const handlePostRegistrationSync = (event: Event) => {
+      const customEvent = event as CustomEvent<PostRegistrationSyncDetail>;
+      if (!customEvent.detail?.userId || !customEvent.detail?.email) return;
+      runPostRegistrationSync(customEvent.detail);
+    };
+
+    window.addEventListener(POST_REGISTRATION_SYNC_EVENT, handlePostRegistrationSync);
+    return () => {
+      window.removeEventListener(POST_REGISTRATION_SYNC_EVENT, handlePostRegistrationSync);
+    };
+  }, [runPostRegistrationSync]);
+
+  // Listen for guest registration events triggered during checkout to automatically sync account & Member role
+  useEffect(() => {
+    const handleCheckoutGuestRegistered = (event: Event) => {
+      const customEvent = event as CustomEvent<CheckoutGuestRegisteredDetail>;
+      const detail = customEvent.detail;
+      syncCustomerAccount({
+        sourceOrder: detail?.sourceOrder || null,
+        email: detail?.customer?.email || detail?.sourceOrder?.customerEmail,
+      }).catch((err) => {
+        console.warn('Checkout guest registration sync listener failed:', err);
+      });
+    };
+
+    window.addEventListener(CHECKOUT_GUEST_REGISTERED_EVENT, handleCheckoutGuestRegistered);
+    return () => {
+      window.removeEventListener(CHECKOUT_GUEST_REGISTERED_EVENT, handleCheckoutGuestRegistered);
+    };
+  }, [syncCustomerAccount]);
+
   const logoutCustomer = () => {
+    lastAccountSyncKeyRef.current = null;
+    lastCompletedPostRegSyncRef.current = null;
     StorageService.logoutCustomer();
     setCurrentCustomer(null);
     addToast('Signed out of Member Portal', 'info');
@@ -594,6 +846,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCustomerEmail(orderInfo.customerEmail);
 
     const newOrder = StorageService.createOrder({
+      customerId: currentCustomer?.id,
+      customerRole: currentCustomer ? 'Member' : 'Guest',
+      isGuest: !currentCustomer,
       customerName: orderInfo.customerName,
       customerEmail: orderInfo.customerEmail,
       customerPhone: orderInfo.customerPhone,
@@ -633,20 +888,51 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const updateOrderStatus = (orderId: string, status: OrderStatus) => {
-    const updatedOrder = StorageService.updateOrderStatus(orderId, status);
+    let updatedOrder = StorageService.updateOrderStatus(orderId, status);
+
+    // If the order's email matches a registered Member account, link it automatically
+    let matchedMember = updatedOrder
+      ? StorageService.getCustomerAccounts().find(
+          (acc) => acc.email.trim().toLowerCase() === updatedOrder!.customerEmail.trim().toLowerCase()
+        )
+      : undefined;
+
+    if (updatedOrder && matchedMember) {
+      const linked = StorageService.linkGuestOrdersToMember(updatedOrder.customerEmail, matchedMember.id);
+      const refreshedMatch = linked.find((o) => o.id === orderId);
+      if (refreshedMatch) {
+        updatedOrder = refreshedMatch;
+      }
+    }
+
     refreshData();
     addToast(`Order #${orderId} marked as ${status}`, 'info');
 
     if (isSupabaseConfigured()) {
-      updateOrderStatusInSupabase(orderId, status, updatedOrder || undefined)
-        .then((res) => {
-          if (!res.success && res.error) {
-            addToast(`Supabase order sync warning: ${res.error}`, 'error');
+      (async () => {
+        let memberId = matchedMember?.id;
+        if (!memberId && updatedOrder) {
+          const remoteMember = await fetchCustomerFromSupabase(updatedOrder.customerEmail);
+          if (remoteMember?.id) {
+            memberId = remoteMember.id;
+            StorageService.linkGuestOrdersToMember(updatedOrder.customerEmail, remoteMember.id);
           }
-        })
-        .catch((err) => {
-          console.warn('Supabase status sync failed:', err);
-        });
+        }
+
+        const res = await updateOrderStatusInSupabase(
+          orderId,
+          status,
+          updatedOrder || undefined,
+          memberId ? { customerId: memberId } : undefined
+        );
+        if (!res.success && res.error) {
+          addToast(`Supabase order sync warning: ${res.error}`, 'error');
+        } else {
+          refreshData();
+        }
+      })().catch((err) => {
+        console.warn('Supabase status sync failed:', err);
+      });
     }
   };
 
@@ -710,6 +996,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         customerName,
         setCustomerName,
         currentCustomer,
+        userRole,
+        syncCustomerAccount,
         loginCustomer,
         registerCustomer,
         updateCustomerProfile,

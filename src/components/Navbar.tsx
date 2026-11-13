@@ -3,15 +3,11 @@ import { ShoppingBag, Menu as MenuIcon, X, ShieldCheck, User } from 'lucide-reac
 import { useApp } from '../context/AppContext';
 
 export const Navbar: React.FC = () => {
-  const { currentRoute, navigate, cartCount, setIsCartOpen, setIsProfileOpen, currentCustomer, currentUser } = useApp();
+  const { currentRoute, navigate, cartCount, setIsCartOpen, setIsProfileOpen, currentCustomer, userRole } = useApp();
   const [isScrolled, setIsScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const accountRole: 'Admin' | 'Member' | 'Guest' = currentUser
-    ? 'Admin'
-    : currentCustomer
-    ? 'Member'
-    : 'Guest';
+  const accountRole = userRole;
 
   useEffect(() => {
     const handleScroll = () => {

@@ -470,8 +470,18 @@ export const StorageService = {
 
   createOrder(orderData: Omit<Order, 'id' | 'createdAt' | 'orderStatus'>): Order {
     const orders = this.getOrders();
+    const accounts = this.getCustomerAccounts();
+    const matchedAccount = accounts.find(
+      (a) => a.email.trim().toLowerCase() === orderData.customerEmail.trim().toLowerCase()
+    );
+    const resolvedCustomerId = orderData.customerId || matchedAccount?.id;
+    const isGuestOrder = orderData.isGuest !== undefined ? orderData.isGuest : !resolvedCustomerId;
+
     const newOrder: Order = {
       ...orderData,
+      customerId: resolvedCustomerId,
+      customerRole: orderData.customerRole || (isGuestOrder ? 'Guest' : 'Member'),
+      isGuest: isGuestOrder,
       id: `ORD-${Math.floor(1000 + Math.random() * 9000)}`,
       orderStatus: 'pending',
       createdAt: new Date().toISOString(),
@@ -494,12 +504,84 @@ export const StorageService = {
     return null;
   },
 
-  mergeOrdersFromRemote(remoteOrders: Order[]): Order[] {
-    const localOrders = this.getOrders();
-    const remoteMap = new Map(remoteOrders.map((o) => [o.id, o]));
+  linkGuestOrdersToMember(email: string, customerId: string, remoteOrders: Order[] = []): Order[] {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !customerId) return [];
 
-    // Start with all remote orders (authoritative status from Supabase)
-    const merged: Order[] = [...remoteOrders];
+    const existingOrders = this.getOrders();
+    const ordersById = new Map<string, Order>(existingOrders.map((o) => [o.id, o]));
+    let changed = false;
+
+    // Include any historical remote orders matching this email that aren't cached locally yet
+    for (const remoteOrd of remoteOrders) {
+      if (remoteOrd.customerEmail.trim().toLowerCase() === cleanEmail && !ordersById.has(remoteOrd.id)) {
+        ordersById.set(remoteOrd.id, remoteOrd);
+        changed = true;
+      }
+    }
+
+    const linkedOrders: Order[] = [];
+    const updatedOrders = Array.from(ordersById.values()).map((order) => {
+      if (order.customerEmail.trim().toLowerCase() === cleanEmail) {
+        const needsUpdate =
+          order.customerId !== customerId ||
+          order.customerRole !== 'Member' ||
+          order.isGuest !== false;
+
+        const nextOrder: Order = {
+          ...order,
+          customerId,
+          customerRole: 'Member',
+          isGuest: false,
+        };
+        if (needsUpdate) {
+          changed = true;
+        }
+        linkedOrders.push(nextOrder);
+        return nextOrder;
+      }
+      return order;
+    });
+
+    updatedOrders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    if (changed) {
+      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(updatedOrders));
+      emitChange();
+    }
+    return linkedOrders;
+  },
+
+  mergeOrdersFromRemote(remoteOrders: Order[], pendingOrderIds?: Set<string>): Order[] {
+    const localOrders = this.getOrders();
+    const localMap = new Map(localOrders.map((o) => [o.id, o]));
+    const remoteMap = new Map(remoteOrders.map((o) => [o.id, o]));
+    const customerAccounts = this.getCustomerAccounts();
+    const customerByEmail = new Map(customerAccounts.map((c) => [c.email.trim().toLowerCase(), c]));
+
+    // Start with remote orders, preserving in-flight local updates & Member linkage metadata
+    const merged: Order[] = remoteOrders.map((remoteOrd) => {
+      const localOrd = localMap.get(remoteOrd.id);
+      if (localOrd && pendingOrderIds && pendingOrderIds.has(remoteOrd.id)) {
+        return localOrd;
+      }
+
+      const matchedAccount = customerByEmail.get(remoteOrd.customerEmail.trim().toLowerCase());
+      const customerId = remoteOrd.customerId || localOrd?.customerId || matchedAccount?.id;
+      const isMember =
+        remoteOrd.customerRole === 'Member' ||
+        remoteOrd.isGuest === false ||
+        localOrd?.customerRole === 'Member' ||
+        localOrd?.isGuest === false ||
+        Boolean(customerId);
+
+      return {
+        ...remoteOrd,
+        customerId,
+        customerRole: isMember ? 'Member' : 'Guest',
+        isGuest: !isMember,
+      };
+    });
 
     // Keep any local orders not yet present in remote (e.g. initial or offline pending sync)
     for (const localOrd of localOrders) {
@@ -719,6 +801,8 @@ export const StorageService = {
       id: account.id,
       email: account.email,
       name: account.name,
+      role: account.role || 'customer',
+      user_row: account.user_row || 'customer',
       phone: account.phone,
       deliveryAddress: account.deliveryAddress,
       preferredRoast: account.preferredRoast,

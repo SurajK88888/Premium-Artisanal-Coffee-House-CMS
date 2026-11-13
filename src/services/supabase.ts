@@ -61,9 +61,82 @@ export function isSupabaseConfigured(): boolean {
   return client !== null;
 }
 
+// Track in-flight order mutations so concurrent polling/realtime reads never overwrite pending Admin confirmations or Member links
+const pendingOrderSyncIds = new Set<string>();
+
+function isMissingColumnError(error: any): boolean {
+  if (!error) return false;
+  const msg = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`;
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    /column .* does not exist/i.test(msg) ||
+    /could not find the .* column/i.test(msg)
+  );
+}
+
+const ORDER_SELECT_EXTENDED = `
+  id,
+  customer_id,
+  customer_role,
+  is_guest,
+  customer_name,
+  customer_email,
+  customer_phone,
+  delivery_type,
+  delivery_address,
+  total_amount,
+  order_status,
+  special_notes,
+  created_at,
+  order_items (
+    id,
+    product_id,
+    product_name,
+    quantity,
+    unit_price,
+    size,
+    temperature,
+    special_notes,
+    image_url
+  )
+`;
+
+const ORDER_SELECT_BASE = `
+  id,
+  customer_name,
+  customer_email,
+  customer_phone,
+  delivery_type,
+  delivery_address,
+  total_amount,
+  order_status,
+  special_notes,
+  created_at,
+  order_items (
+    id,
+    product_id,
+    product_name,
+    quantity,
+    unit_price,
+    size,
+    temperature,
+    special_notes,
+    image_url
+  )
+`;
+
 function mapSupabaseOrderRow(row: any): Order {
+  const isMember =
+    row.customer_role === 'Member' ||
+    row.is_guest === false ||
+    Boolean(row.customer_id);
+
   return {
     id: row.id,
+    customerId: row.customer_id || undefined,
+    customerRole: isMember ? 'Member' : 'Guest',
+    isGuest: !isMember,
     customerName: row.customer_name,
     customerEmail: row.customer_email,
     customerPhone: row.customer_phone,
@@ -109,36 +182,23 @@ export async function fetchOrdersFromSupabase(): Promise<{
   }
 
   try {
-    const { data, error } = await client
+    let { data, error } = await client
       .from('orders')
-      .select(`
-        id,
-        customer_name,
-        customer_email,
-        customer_phone,
-        delivery_type,
-        delivery_address,
-        total_amount,
-        order_status,
-        special_notes,
-        created_at,
-        order_items (
-          id,
-          product_id,
-          product_name,
-          quantity,
-          unit_price,
-          size,
-          temperature,
-          special_notes,
-          image_url
-        )
-      `)
+      .select(ORDER_SELECT_EXTENDED)
       .order('created_at', { ascending: false });
+
+    if (error && isMissingColumnError(error)) {
+      const fallback = await client
+        .from('orders')
+        .select(ORDER_SELECT_BASE)
+        .order('created_at', { ascending: false });
+      data = fallback.data as any;
+      error = fallback.error;
+    }
 
     if (!error && data) {
       const mappedOrders = data.map(mapSupabaseOrderRow);
-      const merged = StorageService.mergeOrdersFromRemote(mappedOrders);
+      const merged = StorageService.mergeOrdersFromRemote(mappedOrders, pendingOrderSyncIds);
       return { orders: merged, isUsingSupabase: true };
     }
 
@@ -172,62 +232,41 @@ export async function fetchCustomerOrders(customerEmail?: string): Promise<{
 
   if (client) {
     try {
-      let query = client
-        .from('orders')
-        .select(`
-          id,
-          customer_name,
-          customer_email,
-          customer_phone,
-          delivery_type,
-          delivery_address,
-          total_amount,
-          order_status,
-          special_notes,
-          created_at,
-          order_items (
-            id,
-            product_id,
-            product_name,
-            quantity,
-            unit_price,
-            size,
-            temperature,
-            special_notes,
-            image_url
-          )
-        `)
-        .order('created_at', { ascending: false });
+      const runQuery = async (selectCols: string) => {
+        let query = client
+          .from('orders')
+          .select(selectCols)
+          .order('created_at', { ascending: false });
 
-      if (cleanEmail) {
-        query = query.ilike('customer_email', cleanEmail);
+        if (cleanEmail) {
+          query = query.ilike('customer_email', cleanEmail);
+        }
+        return query;
+      };
+
+      let { data, error } = await runQuery(ORDER_SELECT_EXTENDED);
+      if (error && isMissingColumnError(error)) {
+        const fallback = await runQuery(ORDER_SELECT_BASE);
+        data = fallback.data as any;
+        error = fallback.error;
       }
 
-      const { data, error } = await query;
-
       if (!error && data) {
-        const mappedOrders: Order[] = data
+        const mappedOrders: Order[] = (data as any[])
           .map(mapSupabaseOrderRow)
           .filter((o) => !cleanEmail || o.customerEmail.trim().toLowerCase() === cleanEmail);
 
-        // Keep localStorage reconciled with latest Supabase order statuses
-        if (mappedOrders.length > 0) {
-          StorageService.mergeOrdersFromRemote(mappedOrders);
-        }
+        // Keep localStorage reconciled with latest Supabase order statuses (guarding in-flight mutations)
+        const mergedAll =
+          mappedOrders.length > 0
+            ? StorageService.mergeOrdersFromRemote(mappedOrders, pendingOrderSyncIds)
+            : StorageService.getOrders();
 
-        // Also include any matching local orders not yet pushed to Supabase
-        const remoteIds = new Set(mappedOrders.map((o) => o.id));
-        const localMatching = StorageService.getOrders().filter(
-          (o) =>
-            !remoteIds.has(o.id) &&
-            (!cleanEmail || o.customerEmail.trim().toLowerCase() === cleanEmail)
-        );
+        const filteredCombined = mergedAll
+          .filter((o) => !cleanEmail || o.customerEmail.trim().toLowerCase() === cleanEmail)
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-        const combined = [...mappedOrders, ...localMatching].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        );
-
-        return { orders: combined, isUsingSupabase: true };
+        return { orders: filteredCombined, isUsingSupabase: true };
       }
     } catch (e: any) {
       console.warn('Supabase query failed, falling back to local storage:', e?.message || e);
@@ -253,24 +292,43 @@ export async function syncOrderToSupabase(order: Order): Promise<boolean> {
   const client = getSupabaseClient();
   if (!client) return false;
 
+  pendingOrderSyncIds.add(order.id);
   try {
-    const { error: orderError } = await client.from('orders').upsert(
-      [
-        {
-          id: order.id,
-          customer_name: order.customerName.trim(),
-          customer_email: order.customerEmail.trim().toLowerCase(),
-          customer_phone: order.customerPhone.trim(),
-          delivery_type: order.deliveryType,
-          delivery_address: order.deliveryAddress || null,
-          total_amount: order.totalAmount,
-          order_status: order.orderStatus,
-          special_notes: order.specialNotes || null,
-          created_at: order.createdAt,
-        },
-      ],
-      { onConflict: 'id' }
-    );
+    const isMember =
+      order.customerRole === 'Member' ||
+      order.isGuest === false ||
+      Boolean(order.customerId);
+
+    const basePayload = {
+      id: order.id,
+      customer_name: order.customerName.trim(),
+      customer_email: order.customerEmail.trim().toLowerCase(),
+      customer_phone: order.customerPhone.trim(),
+      delivery_type: order.deliveryType,
+      delivery_address: order.deliveryAddress || null,
+      total_amount: order.totalAmount,
+      order_status: order.orderStatus,
+      special_notes: order.specialNotes || null,
+      created_at: order.createdAt,
+    };
+
+    const extendedPayload = {
+      ...basePayload,
+      customer_id: order.customerId || null,
+      customer_role: isMember ? 'Member' : 'Guest',
+      is_guest: !isMember,
+    };
+
+    let { error: orderError } = await client
+      .from('orders')
+      .upsert([extendedPayload], { onConflict: 'id' });
+
+    if (orderError && isMissingColumnError(orderError)) {
+      const retry = await client
+        .from('orders')
+        .upsert([basePayload], { onConflict: 'id' });
+      orderError = retry.error;
+    }
 
     if (orderError) {
       console.warn('Supabase order upsert error:', orderError);
@@ -305,6 +363,8 @@ export async function syncOrderToSupabase(order: Order): Promise<boolean> {
   } catch (err) {
     console.error('Failed to sync order to Supabase:', err);
     return false;
+  } finally {
+    pendingOrderSyncIds.delete(order.id);
   }
 }
 
@@ -314,17 +374,36 @@ export async function syncOrderToSupabase(order: Order): Promise<boolean> {
 export async function updateOrderStatusInSupabase(
   orderId: string,
   status: OrderStatus,
-  fallbackOrder?: Order
+  fallbackOrder?: Order,
+  memberLink?: { customerId: string }
 ): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { success: false };
 
+  pendingOrderSyncIds.add(orderId);
   try {
-    const { data, error } = await client
+    const updatePayload: Record<string, any> = { order_status: status };
+    if (memberLink?.customerId) {
+      updatePayload.customer_id = memberLink.customerId;
+      updatePayload.customer_role = 'Member';
+      updatePayload.is_guest = false;
+    }
+
+    let { data, error } = await client
       .from('orders')
-      .update({ order_status: status })
+      .update(updatePayload)
       .eq('id', orderId)
       .select('id');
+
+    if (error && isMissingColumnError(error) && memberLink?.customerId) {
+      const retry = await client
+        .from('orders')
+        .update({ order_status: status })
+        .eq('id', orderId)
+        .select('id');
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       console.warn('Supabase order status update error:', error.message || error);
@@ -333,7 +412,17 @@ export async function updateOrderStatusInSupabase(
 
     if (!data || data.length === 0) {
       if (fallbackOrder) {
-        const synced = await syncOrderToSupabase({ ...fallbackOrder, orderStatus: status });
+        const synced = await syncOrderToSupabase({
+          ...fallbackOrder,
+          orderStatus: status,
+          ...(memberLink?.customerId
+            ? {
+                customerId: memberLink.customerId,
+                customerRole: 'Member',
+                isGuest: false,
+              }
+            : {}),
+        });
         return {
           success: synced,
           error: synced ? undefined : 'Order row not found in Supabase and could not be synced.',
@@ -346,9 +435,145 @@ export async function updateOrderStatusInSupabase(
   } catch (err: any) {
     console.warn('Failed to update order status in Supabase:', err);
     return { success: false, error: err?.message || 'Network error' };
+  } finally {
+    pendingOrderSyncIds.delete(orderId);
   }
 }
 
+/**
+ * Transitions all existing guest orders for an email to a registered Member record in Supabase
+ */
+export async function linkGuestOrdersToMemberInSupabase(
+  email: string,
+  customerId: string,
+  localLinkedOrders: Order[] = []
+): Promise<{ success: boolean; updatedCount: number }> {
+  const client = getSupabaseClient();
+  const cleanEmail = email.trim().toLowerCase();
+  if (!client || !cleanEmail || !customerId) {
+    return { success: false, updatedCount: 0 };
+  }
+
+  localLinkedOrders.forEach((o) => pendingOrderSyncIds.add(o.id));
+  try {
+    let updatedCount = 0;
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        customer_id: customerId,
+        customer_role: 'Member',
+        is_guest: false,
+      })
+      .ilike('customer_email', cleanEmail)
+      .select('id');
+
+    if (!error && Array.isArray(data)) {
+      updatedCount = data.length;
+    } else if (error && !isMissingColumnError(error)) {
+      console.warn('Supabase linkGuestOrdersToMember warning:', error.message || error);
+    }
+
+    // Ensure any local orders for this email that were never pushed to Supabase are also synced as Member orders
+    const remoteIds = new Set(Array.isArray(data) ? data.map((r: any) => r.id) : []);
+    for (const localOrd of localLinkedOrders) {
+      if (!remoteIds.has(localOrd.id)) {
+        const synced = await syncOrderToSupabase({
+          ...localOrd,
+          customerId,
+          customerRole: 'Member',
+          isGuest: false,
+        });
+        if (synced) updatedCount += 1;
+      }
+    }
+
+    return { success: true, updatedCount };
+  } catch (err) {
+    console.warn('Failed to link guest orders in Supabase:', err);
+    return { success: false, updatedCount: 0 };
+  } finally {
+    localLinkedOrders.forEach((o) => pendingOrderSyncIds.delete(o.id));
+  }
+}
+/**
+ * Fetches all historical orders matching an email across Supabase and local storage,
+ * identifying guest/unlinked orders ready to be re-assigned to a new Member profile ID.
+ */
+export async function fetchHistoricalGuestOrdersByEmail(
+  email: string,
+  targetCustomerId?: string
+): Promise<{
+  allOrders: Order[];
+  guestOrders: Order[];
+  isUsingSupabase: boolean;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) {
+    return { allOrders: [], guestOrders: [], isUsingSupabase: false };
+  }
+
+  const localMatching = StorageService.getOrders().filter(
+    (o) => o.customerEmail.trim().toLowerCase() === cleanEmail
+  );
+
+  const client = getSupabaseClient();
+  let remoteMatching: Order[] = [];
+  let isUsingSupabase = false;
+
+  if (client) {
+    try {
+      const runQuery = async (selectCols: string) =>
+        client
+          .from('orders')
+          .select(selectCols)
+          .ilike('customer_email', cleanEmail)
+          .order('created_at', { ascending: false });
+
+      let { data, error } = await runQuery(ORDER_SELECT_EXTENDED);
+      if (error && isMissingColumnError(error)) {
+        const fallback = await runQuery(ORDER_SELECT_BASE);
+        data = fallback.data as any;
+        error = fallback.error;
+      }
+
+      if (!error && Array.isArray(data)) {
+        isUsingSupabase = true;
+        remoteMatching = data
+          .map(mapSupabaseOrderRow)
+          .filter((o) => o.customerEmail.trim().toLowerCase() === cleanEmail);
+      }
+    } catch (err) {
+      console.warn('Supabase historical guest orders lookup warning:', err);
+    }
+  }
+
+  const combinedById = new Map<string, Order>();
+  for (const ord of remoteMatching) {
+    combinedById.set(ord.id, ord);
+  }
+  for (const localOrd of localMatching) {
+    const existing = combinedById.get(localOrd.id);
+    if (!existing) {
+      combinedById.set(localOrd.id, localOrd);
+    } else if (pendingOrderSyncIds.has(localOrd.id)) {
+      combinedById.set(localOrd.id, localOrd);
+    }
+  }
+
+  const allOrders = Array.from(combinedById.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+
+  const guestOrders = allOrders.filter(
+    (o) =>
+      o.isGuest !== false ||
+      o.customerRole !== 'Member' ||
+      !o.customerId ||
+      (targetCustomerId ? o.customerId !== targetCustomerId : false)
+  );
+
+  return { allOrders, guestOrders, isUsingSupabase };
+}
 /**
  * Subscribe to real-time order INSERT/UPDATE changes in Supabase
  */
