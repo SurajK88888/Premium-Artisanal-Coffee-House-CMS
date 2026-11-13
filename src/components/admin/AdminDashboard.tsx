@@ -23,8 +23,10 @@ import {
   Database,
   ArrowRightLeft,
   Clock,
+  Printer,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { OrderInvoiceModal } from './OrderInvoiceModal';
 import {
   Product,
   Category,
@@ -75,8 +77,9 @@ export const AdminDashboard: React.FC = () => {
   const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
 
-  // Selected Order Detail Modal
+  // Selected Order Detail Modal & Invoice Preview Modal
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
 
   // Order status filter
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
@@ -876,7 +879,7 @@ export const AdminDashboard: React.FC = () => {
                       <th className="py-3 px-4">Items</th>
                       <th className="py-3 px-4">Total</th>
                       <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4 text-right">Quick Transition</th>
+                      <th className="py-3 px-4 text-right">Actions &amp; Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#D6A66A]/10 font-mono">
@@ -940,17 +943,28 @@ export const AdminDashboard: React.FC = () => {
                           </span>
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <select
-                            value={ord.orderStatus}
-                            onChange={(e) => updateOrderStatus(ord.id, e.target.value as OrderStatus)}
-                            className="bg-[#24150F] border border-[#D6A66A]/30 text-xs rounded-lg px-2 py-1 text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A] cursor-pointer"
-                          >
-                            <option value="pending">Pending</option>
-                            <option value="confirmed">Confirmed</option>
-                            <option value="preparing">Preparing</option>
-                            <option value="completed">Completed</option>
-                            <option value="cancelled">Cancelled</option>
-                          </select>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setInvoiceOrder(ord)}
+                              title={`Print Invoice for #${ord.id}`}
+                              className="px-2.5 py-1 text-[11px] font-mono text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/35 rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Printer className="w-3 h-3" />
+                              <span>Print Invoice</span>
+                            </button>
+                            <select
+                              value={ord.orderStatus}
+                              onChange={(e) => updateOrderStatus(ord.id, e.target.value as OrderStatus)}
+                              className="bg-[#24150F] border border-[#D6A66A]/30 text-xs rounded-lg px-2 py-1 text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A] cursor-pointer"
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="confirmed">Confirmed</option>
+                              <option value="preparing">Preparing</option>
+                              <option value="completed">Completed</option>
+                              <option value="cancelled">Cancelled</option>
+                            </select>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1906,10 +1920,21 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="pt-2 flex justify-end">
+              <div className="pt-2 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedOrder(null);
+                    setInvoiceOrder(activeSelectedOrder);
+                  }}
+                  className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Invoice</span>
+                </button>
                 <button
                   onClick={() => setSelectedOrder(null)}
-                  className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl"
+                  className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl cursor-pointer"
                 >
                   Close View
                 </button>
@@ -1918,6 +1943,14 @@ export const AdminDashboard: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* ORDER INVOICE PREVIEW, PRINT & PDF MODAL */}
+      <OrderInvoiceModal
+        order={invoiceOrder ? orders.find((o) => o.id === invoiceOrder.id) || invoiceOrder : null}
+        storeContent={content}
+        onClose={() => setInvoiceOrder(null)}
+        onNotify={addToast}
+      />
       {/* ADMIN ACCOUNT REVOKE CONFIRMATION MODAL */}
       {pendingDeleteAdmin && (
         <div

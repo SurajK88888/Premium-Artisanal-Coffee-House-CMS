@@ -142,3 +142,40 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #76513C;
 }
+
+/* Print Isolation for Admin Order Invoices */
+@media print {
+  @page {
+    size: auto;
+    margin: 12mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #180d09 !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  #invoice-print-sheet,
+  #invoice-print-sheet * {
+    visibility: visible !important;
+  }
+
+  #invoice-print-sheet {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 16px !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #180d09 !important;
+  }
+}
