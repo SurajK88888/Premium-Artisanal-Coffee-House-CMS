@@ -21,9 +21,19 @@ import {
   Upload,
   AlertCircle,
   Database,
+  ArrowRightLeft,
+  Clock,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { Product, Category, Order, OrderStatus, WebsiteContent } from '../../types';
+import {
+  Product,
+  Category,
+  Order,
+  OrderStatus,
+  WebsiteContent,
+  ConversionMergeSource,
+  AdminAccount,
+} from '../../types';
 import { StorageService } from '../../services/storage';
 import {
   getSupabaseConfig,
@@ -32,6 +42,7 @@ import {
   testSupabaseConnection,
   syncCatalogToSupabase,
   syncAdminToSupabase,
+  deleteAdminFromSupabase,
 } from '../../services/supabase';
 
 export const AdminDashboard: React.FC = () => {
@@ -42,6 +53,7 @@ export const AdminDashboard: React.FC = () => {
     products,
     categories,
     orders,
+    conversionLogs,
     content,
     saveProduct,
     deleteProduct,
@@ -69,6 +81,7 @@ export const AdminDashboard: React.FC = () => {
   // Order status filter
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [productSearch, setProductSearch] = useState<string>('');
+  const [conversionSearch, setConversionSearch] = useState<string>('');
 
   // Editable CMS State
   const [cmsForm, setCmsForm] = useState<WebsiteContent>({ ...content });
@@ -87,6 +100,8 @@ export const AdminDashboard: React.FC = () => {
   const [newAdminPass, setNewAdminPass] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'admin' | 'barista'>('admin');
   const [isAddingAdmin, setIsAddingAdmin] = useState(false);
+  const [pendingDeleteAdmin, setPendingDeleteAdmin] = useState<AdminAccount | null>(null);
+  const [isRevokingAdmin, setIsRevokingAdmin] = useState(false);
 
   const handleAddAdmin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,16 +122,53 @@ export const AdminDashboard: React.FC = () => {
     addToast(`Added authorized ${newAdminRole}: ${newAdminEmail}`, 'success');
   };
 
-
-  const handleDeleteAdmin = (id: string, email: string) => {
+  const handleDeleteAdmin = (account: AdminAccount) => {
     if (adminAccounts.length <= 1) {
       addToast('Cannot delete the last remaining administrator account.', 'error');
       return;
     }
-    if (window.confirm(`Revoke admin privileges for ${email}?`)) {
-      StorageService.deleteAdminAccount(id);
+
+    const isSelfAccount =
+      Boolean(currentUser) &&
+      (account.id === currentUser!.id ||
+        account.email.trim().toLowerCase() === currentUser!.email.trim().toLowerCase());
+
+    if (isSelfAccount) {
+      addToast('You cannot revoke your own currently signed-in administrator account.', 'error');
+      return;
+    }
+
+    setPendingDeleteAdmin(account);
+  };
+
+  const handleConfirmDeleteAdmin = async () => {
+    if (!pendingDeleteAdmin || isRevokingAdmin) return;
+
+    setIsRevokingAdmin(true);
+    try {
+      StorageService.deleteAdminAccount(pendingDeleteAdmin.id);
       setAdminAccounts(StorageService.getAdminAccounts());
-      addToast(`Revoked admin access for ${email}`, 'info');
+
+      if (isSupabaseConfigured()) {
+        const remoteRes = await deleteAdminFromSupabase(
+          pendingDeleteAdmin.id,
+          pendingDeleteAdmin.email
+        );
+        if (!remoteRes.success && remoteRes.error) {
+          addToast(
+            `Removed locally, but Supabase cleanup warned: ${remoteRes.error}`,
+            'info'
+          );
+        } else {
+          addToast(`Revoked admin access for ${pendingDeleteAdmin.email}`, 'info');
+        }
+      } else {
+        addToast(`Revoked admin access for ${pendingDeleteAdmin.email}`, 'info');
+      }
+
+      setPendingDeleteAdmin(null);
+    } finally {
+      setIsRevokingAdmin(false);
     }
   };
 
@@ -180,6 +232,33 @@ export const AdminDashboard: React.FC = () => {
     if (orderStatusFilter === 'all') return true;
     return o.orderStatus === orderStatusFilter;
   });
+
+  // Filtered Recent Conversions
+  const filteredConversionLogs = conversionLogs.filter((log) => {
+    if (!conversionSearch.trim()) return true;
+    const q = conversionSearch.trim().toLowerCase();
+    return (
+      log.customerEmail.toLowerCase().includes(q) ||
+      log.customerName.toLowerCase().includes(q) ||
+      log.orderId.toLowerCase().includes(q) ||
+      log.customerId.toLowerCase().includes(q)
+    );
+  });
+
+  const getConversionSourceLabel = (source: ConversionMergeSource) => {
+    switch (source) {
+      case 'checkout-conversion':
+        return 'Checkout Sign-Up';
+      case 'guest-lookup':
+        return 'Guest Lookup';
+      case 'admin-confirm':
+        return 'Admin Confirm';
+      case 'member-login':
+        return 'Member Sign-In';
+      default:
+        return 'Post-Reg Sync';
+    }
+  };
 
   // Filtered Products
   const filteredProducts = products.filter((p) => {
@@ -454,6 +533,115 @@ export const AdminDashboard: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+            </div>
+
+            {/* Recent Conversions Log */}
+            <div className="glass-panel p-6 rounded-2xl border border-[#D6A66A]/20 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <ArrowRightLeft className="w-4 h-4 text-[#D6A66A]" />
+                    <h3 className="font-serif text-xl text-[#F5EFE6]">Recent Conversions</h3>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-950/80 text-emerald-300 border border-emerald-500/35">
+                      {conversionLogs.length} Merged
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#D9C5AE]/70 font-light">
+                    Audit log of guest orders automatically merged into registered Member accounts.
+                  </p>
+                </div>
+
+                {conversionLogs.length > 0 && (
+                  <div className="relative w-full sm:w-64">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#D9C5AE]/40" />
+                    <input
+                      type="text"
+                      placeholder="Filter by email or order #..."
+                      value={conversionSearch}
+                      onChange={(e) => setConversionSearch(e.target.value)}
+                      className="w-full text-xs pl-8 pr-3 py-1.5 bg-[#24150F] border border-[#D6A66A]/25 rounded-lg text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none focus:border-[#D6A66A]"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {filteredConversionLogs.length === 0 ? (
+                <div className="p-6 rounded-xl bg-[#180D09]/50 border border-[#D6A66A]/10 text-center space-y-1">
+                  <p className="text-xs font-mono text-[#D9C5AE]/70">
+                    {conversionLogs.length === 0
+                      ? 'No guest-to-member order conversions recorded yet.'
+                      : `No conversion entries match "${conversionSearch}".`}
+                  </p>
+                  <p className="text-[11px] text-[#D9C5AE]/50 font-light">
+                    Entries appear here automatically whenever a guest signs up, converts at checkout, or links historical orders.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead className="text-[#D9C5AE]/60 uppercase tracking-wider font-mono border-b border-[#D6A66A]/15">
+                      <tr>
+                        <th className="py-2.5 px-3">Merged Order</th>
+                        <th className="py-2.5 px-3">Customer Email & Name</th>
+                        <th className="py-2.5 px-3">Member Profile ID</th>
+                        <th className="py-2.5 px-3">Sync Source</th>
+                        <th className="py-2.5 px-3">Amount</th>
+                        <th className="py-2.5 px-3 text-right">Converted Timestamp</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#D6A66A]/10 font-mono">
+                      {filteredConversionLogs.slice(0, 15).map((log) => {
+                        const matchedOrder = orders.find((o) => o.id === log.orderId);
+                        return (
+                          <tr key={log.id} className="hover:bg-[#38251D]/30 transition-colors">
+                            <td className="py-3 px-3">
+                              {matchedOrder ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrder(matchedOrder)}
+                                  className="font-bold text-[#D6A66A] hover:underline cursor-pointer"
+                                >
+                                  #{log.orderId}
+                                </button>
+                              ) : (
+                                <span className="font-bold text-[#D6A66A]">#{log.orderId}</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3">
+                              <div className="text-[#F5EFE6] font-semibold">{log.customerEmail}</div>
+                              <div className="text-[10px] text-[#D9C5AE]/60">{log.customerName}</div>
+                            </td>
+                            <td className="py-3 px-3 text-[#D9C5AE]/80 text-[11px]">
+                              {log.customerId}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-emerald-950/80 text-emerald-300 border border-emerald-500/30">
+                                {getConversionSourceLabel(log.source)}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 font-semibold text-[#F5EFE6]">
+                              ${log.orderTotal.toFixed(2)}
+                            </td>
+                            <td className="py-3 px-3 text-right text-[#D9C5AE]/80 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5">
+                                <Clock className="w-3 h-3 text-[#D6A66A]/70" />
+                                <span>
+                                  {new Date(log.convertedAt).toLocaleDateString()} ·{' '}
+                                  {new Date(log.convertedAt).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                  })}
+                                </span>
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1243,9 +1431,15 @@ export const AdminDashboard: React.FC = () => {
                       {adminAccounts.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteAdmin(acc.id, acc.email)}
+                          onClick={() => handleDeleteAdmin(acc)}
                           className="p-1 text-[#D9C5AE]/50 hover:text-rose-400 cursor-pointer"
-                          title="Revoke Privileges"
+                          title={
+                            currentUser &&
+                            (acc.id === currentUser.id ||
+                              acc.email.trim().toLowerCase() === currentUser.email.trim().toLowerCase())
+                              ? 'Currently signed-in account cannot be revoked'
+                              : 'Revoke Privileges'
+                          }
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1724,6 +1918,86 @@ export const AdminDashboard: React.FC = () => {
           </div>
         );
       })()}
+      {/* ADMIN ACCOUNT REVOKE CONFIRMATION MODAL */}
+      {pendingDeleteAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => {
+            if (!isRevokingAdmin) setPendingDeleteAdmin(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="revoke-admin-dialog-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md glass-panel rounded-3xl p-6 sm:p-7 border border-rose-500/35 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#D6A66A]/15 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-rose-950/80 border border-rose-500/40 flex items-center justify-center text-rose-300 shrink-0">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-rose-300 font-bold">
+                    Confirm Privilege Revocation
+                  </span>
+                  <h3 id="revoke-admin-dialog-title" className="font-serif text-xl text-[#F5EFE6]">
+                    Revoke Admin Access?
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isRevokingAdmin}
+                onClick={() => setPendingDeleteAdmin(null)}
+                className="p-1 text-[#D9C5AE] hover:text-[#D6A66A] cursor-pointer disabled:opacity-50"
+                aria-label="Close confirmation dialog"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <p className="text-[#D9C5AE]/90 leading-relaxed font-light">
+                This action will permanently remove administrator privileges from this account
+                {isSupabaseConfigured() ? ' locally and in Supabase' : ''}. This user will no longer
+                be able to sign in to the Management Console.
+              </p>
+
+              <div className="p-3.5 rounded-xl bg-[#24150F]/80 border border-[#D6A66A]/20 font-mono space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#F5EFE6] font-semibold truncate">{pendingDeleteAdmin.email}</span>
+                  <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold bg-[#D6A66A]/20 text-[#D6A66A] border border-[#D6A66A]/30 shrink-0">
+                    {pendingDeleteAdmin.role}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#D9C5AE]/70">{pendingDeleteAdmin.name}</div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={isRevokingAdmin}
+                onClick={() => setPendingDeleteAdmin(null)}
+                className="px-4 py-2 text-xs font-mono text-[#D9C5AE] hover:text-[#F5EFE6] bg-[#24150F] border border-[#D6A66A]/20 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isRevokingAdmin}
+                onClick={handleConfirmDeleteAdmin}
+                className="px-5 py-2 text-xs uppercase font-semibold tracking-wider text-rose-100 bg-rose-700 hover:bg-rose-600 rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isRevokingAdmin ? 'Revoking...' : 'Revoke Access'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -149,5 +149,23 @@ export interface CustomerAccount {
   createdAt: string;
 }
 
+export type ConversionMergeSource =
+  | 'post-registration-sync'
+  | 'checkout-conversion'
+  | 'guest-lookup'
+  | 'admin-confirm'
+  | 'member-login';
+
+export interface GuestConversionLog {
+  id: string;
+  orderId: string;
+  customerEmail: string;
+  customerName: string;
+  customerId: string;
+  orderTotal: number;
+  convertedAt: string;
+  source: ConversionMergeSource;
+}
+
 
 

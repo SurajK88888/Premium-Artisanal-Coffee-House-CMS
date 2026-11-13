@@ -855,6 +855,44 @@ export async function fetchAdminFromSupabase(email: string): Promise<any | null>
   }
 }
 
+/**
+ * Delete an administrator account from Supabase `admins` and `profiles` tables
+ */
+export async function deleteAdminFromSupabase(
+  id: string,
+  email: string
+): Promise<{ success: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: true };
+
+  const cleanEmail = email.trim().toLowerCase();
+  try {
+    const { error } = await client
+      .from('admins')
+      .delete()
+      .or(`id.eq.${id},email.ilike.${cleanEmail}`);
+
+    if (error) {
+      console.warn('Supabase admin delete warning:', error.message || error);
+      return { success: false, error: error.message };
+    }
+
+    try {
+      await client
+        .from('profiles')
+        .delete()
+        .or(`id.eq.${id},email.ilike.${cleanEmail}`);
+    } catch {
+      // profiles cleanup is optional
+    }
+
+    return { success: true };
+  } catch (err: any) {
+    console.warn('Failed to delete admin from Supabase:', err);
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
 
 /**
  * Sync entire catalog (categories, products, customers, and admins) to Supabase

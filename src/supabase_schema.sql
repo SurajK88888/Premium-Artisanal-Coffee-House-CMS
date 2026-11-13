@@ -296,3 +296,6 @@ CREATE POLICY "Allow insert profiles" ON public.profiles FOR INSERT WITH CHECK (
 
 DROP POLICY IF EXISTS "Allow update profiles" ON public.profiles;
 CREATE POLICY "Allow update profiles" ON public.profiles FOR UPDATE USING (true);
+
+DROP POLICY IF EXISTS "Allow delete profiles" ON public.profiles;
+CREATE POLICY "Allow delete profiles" ON public.profiles FOR DELETE USING (true);

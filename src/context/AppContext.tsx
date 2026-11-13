@@ -1,5 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
-import { Product, Category, Order, WebsiteContent, Testimonial, CartItem, AdminUser, OrderStatus, CustomerUser, AccountRole } from '../types';
+import {
+  Product,
+  Category,
+  Order,
+  WebsiteContent,
+  Testimonial,
+  CartItem,
+  AdminUser,
+  OrderStatus,
+  CustomerUser,
+  AccountRole,
+  GuestConversionLog,
+} from '../types';
 import { StorageService, hashPassword, verifyPassword } from '../services/storage';
 import {
   syncOrderToSupabase,
@@ -41,6 +53,7 @@ interface AppContextType {
   products: Product[];
   categories: Category[];
   orders: Order[];
+  conversionLogs: GuestConversionLog[];
   content: WebsiteContent;
   testimonials: Testimonial[];
   cart: CartItem[];
@@ -120,6 +133,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [conversionLogs, setConversionLogs] = useState<GuestConversionLog[]>([]);
   const [content, setContent] = useState<WebsiteContent>(StorageService.getWebsiteContent());
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   
@@ -185,6 +199,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setProducts(StorageService.getProducts());
     setCategories(StorageService.getCategories());
     setOrders(StorageService.getOrders());
+    setConversionLogs(StorageService.getConversionLogs());
     setContent(StorageService.getWebsiteContent());
     setTestimonials(StorageService.getTestimonials());
     setCurrentUser(StorageService.getCurrentUser());
@@ -413,7 +428,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const valid = await verifyPassword(cleanEmail, cleanPass, localMatch.password);
       if (valid) {
         const user = StorageService.setCustomerSession(localMatch);
-        const linkedLocal = StorageService.linkGuestOrdersToMember(user.email, user.id);
+        const linkedLocal = StorageService.linkGuestOrdersToMember(user.email, user.id, [], {
+          source: 'member-login',
+        });
         setCurrentCustomer(user);
         setCustomerEmail(user.email);
         setCustomerName(user.name);
@@ -459,7 +476,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           localStorage.setItem('aroma_customer_session_v1', JSON.stringify(localUser));
           localStorage.setItem('aroma_customer_email_v1', localUser.email);
           localStorage.setItem('aroma_customer_name_v1', localUser.name);
-          const linkedLocal = StorageService.linkGuestOrdersToMember(localUser.email, localUser.id);
+          const linkedLocal = StorageService.linkGuestOrdersToMember(localUser.email, localUser.id, [], {
+            source: 'member-login',
+          });
           setCurrentCustomer(localUser);
           setCustomerEmail(localUser.email);
           setCustomerName(localUser.name);
@@ -673,7 +692,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setCustomerName(activeCustomer.name);
 
       // Transition all matching guest orders locally to the Member record
-      const linkedLocalOrders = StorageService.linkGuestOrdersToMember(activeCustomer.email, activeCustomer.id);
+      const linkedLocalOrders = StorageService.linkGuestOrdersToMember(
+        activeCustomer.email,
+        activeCustomer.id,
+        [],
+        { source: options?.sourceOrder ? 'checkout-conversion' : 'post-registration-sync' }
+      );
 
       if (isSupabaseConfigured()) {
         try {
@@ -757,7 +781,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
 
           // Re-assign historical guest orders to the new user's profile ID only (no retroactive loyalty points)
-          const linkedLocalOrders = StorageService.linkGuestOrdersToMember(cleanEmail, userId, allOrders);
+          const linkedLocalOrders = StorageService.linkGuestOrdersToMember(
+            cleanEmail,
+            userId,
+            allOrders,
+            { source: detail.sourceOrderId ? 'checkout-conversion' : 'post-registration-sync' }
+          );
 
           if (isSupabaseConfigured()) {
             const ordersForRemote =
@@ -898,7 +927,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       : undefined;
 
     if (updatedOrder && matchedMember) {
-      const linked = StorageService.linkGuestOrdersToMember(updatedOrder.customerEmail, matchedMember.id);
+      const linked = StorageService.linkGuestOrdersToMember(
+        updatedOrder.customerEmail,
+        matchedMember.id,
+        [],
+        { source: 'admin-confirm' }
+      );
       const refreshedMatch = linked.find((o) => o.id === orderId);
       if (refreshedMatch) {
         updatedOrder = refreshedMatch;
@@ -915,7 +949,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           const remoteMember = await fetchCustomerFromSupabase(updatedOrder.customerEmail);
           if (remoteMember?.id) {
             memberId = remoteMember.id;
-            StorageService.linkGuestOrdersToMember(updatedOrder.customerEmail, remoteMember.id);
+            StorageService.linkGuestOrdersToMember(updatedOrder.customerEmail, remoteMember.id, [], {
+              source: 'admin-confirm',
+            });
           }
         }
 
@@ -974,6 +1010,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         products,
         categories,
         orders,
+        conversionLogs,
         content,
         testimonials,
         cart,

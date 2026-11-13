@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
+import { MonthlySpendingChart } from './MonthlySpendingChart';
 import { fetchCustomerOrders, isSupabaseConfigured } from '../services/supabase';
 import {
   CHECKOUT_GUEST_REGISTERED_EVENT,
@@ -1297,6 +1298,11 @@ export const CustomerProfileModal: React.FC = () => {
                         </form>
                       )}
                     </div>
+                  )}
+
+                  {/* Monthly Coffee Spending Bar Chart */}
+                  {!isLoading && customerOrders.length > 0 && (
+                    <MonthlySpendingChart orders={customerOrders} />
                   )}
 
                   {/* Orders List */}

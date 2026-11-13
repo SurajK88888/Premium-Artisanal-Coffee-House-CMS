@@ -1,4 +1,16 @@
-import { Product, Category, Order, WebsiteContent, Testimonial, AdminUser, AdminAccount, CustomerUser, CustomerAccount } from '../types';
+import {
+  Product,
+  Category,
+  Order,
+  WebsiteContent,
+  Testimonial,
+  AdminUser,
+  AdminAccount,
+  CustomerUser,
+  CustomerAccount,
+  GuestConversionLog,
+  ConversionMergeSource,
+} from '../types';
 
 const STORAGE_KEYS = {
   PRODUCTS: 'aroma_products_v1',
@@ -10,6 +22,7 @@ const STORAGE_KEYS = {
   ADMIN_ACCOUNTS: 'aroma_admin_accounts_v1',
   CUSTOMER_SESSION: 'aroma_customer_session_v1',
   CUSTOMER_ACCOUNTS: 'aroma_customer_accounts_v1',
+  CONVERSION_LOGS: 'aroma_conversion_logs_v1',
 };
 
 // Initial artisanal products catalog
@@ -504,7 +517,62 @@ export const StorageService = {
     return null;
   },
 
-  linkGuestOrdersToMember(email: string, customerId: string, remoteOrders: Order[] = []): Order[] {
+  getConversionLogs(): GuestConversionLog[] {
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.CONVERSION_LOGS);
+      const parsed: GuestConversionLog[] = data ? JSON.parse(data) : [];
+      return parsed.sort(
+        (a, b) => new Date(b.convertedAt).getTime() - new Date(a.convertedAt).getTime()
+      );
+    } catch {
+      return [];
+    }
+  },
+
+  recordGuestConversions(
+    entries: Array<Omit<GuestConversionLog, 'id' | 'convertedAt'> & { convertedAt?: string }>
+  ): GuestConversionLog[] {
+    if (!entries || entries.length === 0) return this.getConversionLogs();
+
+    const existing = this.getConversionLogs();
+    const seenKeys = new Set(existing.map((e) => `${e.orderId}:${e.customerId}`));
+    const nowIso = new Date().toISOString();
+    const added: GuestConversionLog[] = [];
+
+    for (const entry of entries) {
+      const dedupeKey = `${entry.orderId}:${entry.customerId}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      added.push({
+        id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        orderId: entry.orderId,
+        customerEmail: entry.customerEmail.trim().toLowerCase(),
+        customerName: entry.customerName,
+        customerId: entry.customerId,
+        orderTotal: Number(entry.orderTotal) || 0,
+        convertedAt: entry.convertedAt || nowIso,
+        source: entry.source,
+      });
+    }
+
+    if (added.length > 0) {
+      const updated = [...added, ...existing]
+        .sort((a, b) => new Date(b.convertedAt).getTime() - new Date(a.convertedAt).getTime())
+        .slice(0, 200);
+      localStorage.setItem(STORAGE_KEYS.CONVERSION_LOGS, JSON.stringify(updated));
+      emitChange();
+      return updated;
+    }
+
+    return existing;
+  },
+
+  linkGuestOrdersToMember(
+    email: string,
+    customerId: string,
+    remoteOrders: Order[] = [],
+    options?: { source?: ConversionMergeSource; skipLog?: boolean }
+  ): Order[] {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !customerId) return [];
 
@@ -521,9 +589,10 @@ export const StorageService = {
     }
 
     const linkedOrders: Order[] = [];
+    const newlyConvertedOrders: Order[] = [];
     const updatedOrders = Array.from(ordersById.values()).map((order) => {
       if (order.customerEmail.trim().toLowerCase() === cleanEmail) {
-        const needsUpdate =
+        const wasGuestOrUnlinked =
           order.customerId !== customerId ||
           order.customerRole !== 'Member' ||
           order.isGuest !== false;
@@ -534,8 +603,9 @@ export const StorageService = {
           customerRole: 'Member',
           isGuest: false,
         };
-        if (needsUpdate) {
+        if (wasGuestOrUnlinked) {
           changed = true;
+          newlyConvertedOrders.push(nextOrder);
         }
         linkedOrders.push(nextOrder);
         return nextOrder;
@@ -549,6 +619,21 @@ export const StorageService = {
       localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(updatedOrders));
       emitChange();
     }
+
+    if (!options?.skipLog && newlyConvertedOrders.length > 0) {
+      const mergeSource: ConversionMergeSource = options?.source || 'post-registration-sync';
+      this.recordGuestConversions(
+        newlyConvertedOrders.map((ord) => ({
+          orderId: ord.id,
+          customerEmail: ord.customerEmail,
+          customerName: ord.customerName,
+          customerId,
+          orderTotal: ord.totalAmount,
+          source: mergeSource,
+        }))
+      );
+    }
+
     return linkedOrders;
   },
 
