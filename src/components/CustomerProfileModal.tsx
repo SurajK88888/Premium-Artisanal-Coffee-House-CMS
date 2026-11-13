@@ -30,6 +30,16 @@ import {
 import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
 import { fetchCustomerOrders, isSupabaseConfigured } from '../services/supabase';
+import {
+  validateName,
+  validateEmail,
+  validatePhone,
+  validatePassword,
+  validateDeliveryAddress,
+  validateLoginPayload,
+  validateRegisterPayload,
+  validateProfilePayload,
+} from '../utils/validation';
 
 export const CustomerProfileModal: React.FC = () => {
   const {
@@ -58,11 +68,15 @@ export const CustomerProfileModal: React.FC = () => {
   const [authPhone, setAuthPhone] = useState('');
   const [authAddress, setAuthAddress] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authFieldErrors, setAuthFieldErrors] = useState<Record<string, string>>({});
+  const [authTouched, setAuthTouched] = useState<Record<string, boolean>>({});
   const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
 
   // Profile Tabs for logged in / guest state
   const [activeTab, setActiveTab] = useState<'history' | 'rewards' | 'preferences'>('history');
   const [emailInput, setEmailInput] = useState(currentCustomer?.email || customerEmail || 'claire.b@example.com');
+  const [lookupEmailError, setLookupEmailError] = useState<string | null>(null);
+  const [lookupEmailTouched, setLookupEmailTouched] = useState(false);
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isUsingSupabase, setIsUsingSupabase] = useState(false);
@@ -75,12 +89,17 @@ export const CustomerProfileModal: React.FC = () => {
   const [editAddress, setEditAddress] = useState('');
   const [preferredRoast, setPreferredRoast] = useState<string>('Medium');
   const [preferredMethod, setPreferredMethod] = useState<string>('Pour-Over');
+  const [profileFieldErrors, setProfileFieldErrors] = useState<Record<string, string>>({});
+  const [profileTouched, setProfileTouched] = useState<Record<string, boolean>>({});
+  const [profileFormError, setProfileFormError] = useState<string | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   // Guest-to-Member account conversion inside Guest Lookup
   const [showGuestConvertForm, setShowGuestConvertForm] = useState(false);
   const [guestConvertPassword, setGuestConvertPassword] = useState('');
   const [showGuestConvertPassword, setShowGuestConvertPassword] = useState(false);
   const [guestConvertError, setGuestConvertError] = useState<string | null>(null);
+  const [guestConvertTouched, setGuestConvertTouched] = useState(false);
   const [isConvertingGuest, setIsConvertingGuest] = useState(false);
 
   // Sync profile data when customer changes
@@ -92,6 +111,10 @@ export const CustomerProfileModal: React.FC = () => {
       setEditAddress(currentCustomer.deliveryAddress || '');
       setPreferredRoast(currentCustomer.preferredRoast || 'Medium');
       setPreferredMethod(currentCustomer.preferredMethod || 'Pour-Over');
+      setProfileFieldErrors({});
+      setProfileTouched({});
+      setProfileFormError(null);
+      setLookupEmailError(null);
     } else {
       setEditName(customerName || 'Claire Beauchamp');
       setEmailInput(customerEmail || 'claire.b@example.com');
@@ -139,10 +162,145 @@ export const CustomerProfileModal: React.FC = () => {
 
   if (!isProfileOpen) return null;
 
+  const clearAuthValidation = () => {
+    setAuthError(null);
+    setAuthFieldErrors({});
+    setAuthTouched({});
+  };
+
+  const runAuthFieldValidation = (
+    field: 'name' | 'email' | 'password' | 'phone' | 'deliveryAddress',
+    value: string,
+    mode: 'signin' | 'signup' | 'guest' = authMode
+  ): string | null => {
+    switch (field) {
+      case 'name':
+        return validateName(value, true);
+      case 'email':
+        return validateEmail(value, true);
+      case 'password':
+        return validatePassword(value, { required: true, isLogin: mode === 'signin' });
+      case 'phone':
+        return validatePhone(value, false);
+      case 'deliveryAddress':
+        return validateDeliveryAddress(value, false);
+      default:
+        return null;
+    }
+  };
+
+  const handleAuthFieldChange = (
+    field: 'name' | 'email' | 'password' | 'phone' | 'deliveryAddress',
+    value: string
+  ) => {
+    if (field === 'name') setAuthName(value);
+    if (field === 'email') setAuthEmail(value);
+    if (field === 'password') setAuthPassword(value);
+    if (field === 'phone') setAuthPhone(value);
+    if (field === 'deliveryAddress') setAuthAddress(value);
+
+    setAuthError(null);
+    setAuthTouched((prev) => ({ ...prev, [field]: true }));
+    const err = runAuthFieldValidation(field, value);
+    setAuthFieldErrors((prev) => {
+      const next = { ...prev };
+      if (err) {
+        next[field] = err;
+      } else {
+        delete next[field];
+      }
+      return next;
+    });
+  };
+
+  const handleAuthFieldBlur = (
+    field: 'name' | 'email' | 'password' | 'phone' | 'deliveryAddress',
+    value: string
+  ) => {
+    setAuthTouched((prev) => ({ ...prev, [field]: true }));
+    const err = runAuthFieldValidation(field, value);
+    setAuthFieldErrors((prev) => {
+      const next = { ...prev };
+      if (err) {
+        next[field] = err;
+      } else {
+        delete next[field];
+      }
+      return next;
+    });
+  };
+
+  const runProfileFieldValidation = (
+    field: 'name' | 'email' | 'phone' | 'deliveryAddress',
+    value: string
+  ): string | null => {
+    switch (field) {
+      case 'name':
+        return validateName(value, true);
+      case 'email':
+        return validateEmail(value, !currentCustomer);
+      case 'phone':
+        return validatePhone(value, false);
+      case 'deliveryAddress':
+        return validateDeliveryAddress(value, false);
+      default:
+        return null;
+    }
+  };
+
+  const handleProfileFieldChange = (
+    field: 'name' | 'email' | 'phone' | 'deliveryAddress',
+    value: string
+  ) => {
+    if (field === 'name') setEditName(value);
+    if (field === 'email') setEmailInput(value);
+    if (field === 'phone') setEditPhone(value);
+    if (field === 'deliveryAddress') setEditAddress(value);
+
+    setProfileFormError(null);
+    setProfileTouched((prev) => ({ ...prev, [field]: true }));
+    const err = runProfileFieldValidation(field, value);
+    setProfileFieldErrors((prev) => {
+      const next = { ...prev };
+      if (err) {
+        next[field] = err;
+      } else {
+        delete next[field];
+      }
+      return next;
+    });
+  };
+
+  const handleProfileFieldBlur = (
+    field: 'name' | 'email' | 'phone' | 'deliveryAddress',
+    value: string
+  ) => {
+    setProfileTouched((prev) => ({ ...prev, [field]: true }));
+    const err = runProfileFieldValidation(field, value);
+    setProfileFieldErrors((prev) => {
+      const next = { ...prev };
+      if (err) {
+        next[field] = err;
+      } else {
+        delete next[field];
+      }
+      return next;
+    });
+  };
+
   // Handle Login
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+
+    const validation = validateLoginPayload({ email: authEmail, password: authPassword });
+    if (!validation.valid) {
+      setAuthTouched({ email: true, password: true });
+      setAuthFieldErrors(validation.errors);
+      setAuthError(Object.values(validation.errors)[0] || 'Please enter a valid email and password.');
+      return;
+    }
+
     setIsSubmittingAuth(true);
 
     try {
@@ -150,9 +308,18 @@ export const CustomerProfileModal: React.FC = () => {
       setIsSubmittingAuth(false);
       if (!res.success) {
         setAuthError(res.error || 'Authentication failed');
+        if (res.fieldErrors) {
+          setAuthFieldErrors(res.fieldErrors);
+          const touched: Record<string, boolean> = {};
+          Object.keys(res.fieldErrors).forEach((k) => {
+            touched[k] = true;
+          });
+          setAuthTouched((prev) => ({ ...prev, ...touched }));
+        }
       } else {
         setAuthEmail('');
         setAuthPassword('');
+        clearAuthValidation();
         setActiveTab('history');
       }
     } catch (err: any) {
@@ -165,6 +332,27 @@ export const CustomerProfileModal: React.FC = () => {
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+
+    const validation = validateRegisterPayload({
+      name: authName,
+      email: authEmail,
+      password: authPassword,
+      phone: authPhone,
+      deliveryAddress: authAddress,
+    });
+    if (!validation.valid) {
+      setAuthTouched({
+        name: true,
+        email: true,
+        password: true,
+        phone: true,
+        deliveryAddress: true,
+      });
+      setAuthFieldErrors(validation.errors);
+      setAuthError(Object.values(validation.errors)[0] || 'Please fix the highlighted fields.');
+      return;
+    }
+
     setIsSubmittingAuth(true);
 
     try {
@@ -178,12 +366,21 @@ export const CustomerProfileModal: React.FC = () => {
       setIsSubmittingAuth(false);
       if (!res.success) {
         setAuthError(res.error || 'Registration failed');
+        if (res.fieldErrors) {
+          setAuthFieldErrors(res.fieldErrors);
+          const touched: Record<string, boolean> = {};
+          Object.keys(res.fieldErrors).forEach((k) => {
+            touched[k] = true;
+          });
+          setAuthTouched((prev) => ({ ...prev, ...touched }));
+        }
       } else {
         setAuthEmail('');
         setAuthPassword('');
         setAuthName('');
         setAuthPhone('');
         setAuthAddress('');
+        clearAuthValidation();
         setActiveTab('rewards');
       }
     } catch (err: any) {
@@ -192,34 +389,80 @@ export const CustomerProfileModal: React.FC = () => {
     }
   };
 
-
   // Quick autofill sample customer
   const fillSampleCustomer = () => {
     setAuthEmail('claire.b@example.com');
     setAuthPassword('customer123');
+    clearAuthValidation();
   };
 
   // Handle search email for guest lookup
   const handleSearchEmail = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!emailInput.trim()) return;
-    setCustomerEmail(emailInput.trim());
-    loadOrders(emailInput.trim());
-    addToast(`Retrieved order history for ${emailInput.trim()}`, 'info');
+    const err = validateEmail(emailInput, true);
+    setLookupEmailTouched(true);
+    setLookupEmailError(err);
+    if (err) {
+      return;
+    }
+    const cleanEmail = emailInput.trim().toLowerCase();
+    setCustomerEmail(cleanEmail);
+    loadOrders(cleanEmail);
+    addToast(`Retrieved order history for ${cleanEmail}`, 'info');
   };
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
+    setProfileFormError(null);
+    const validation = validateProfilePayload({
+      name: editName,
+      phone: editPhone,
+      deliveryAddress: editAddress,
+      preferredRoast,
+      preferredMethod,
+    });
+
+    const errors: Record<string, string> = { ...validation.errors };
+    if (!currentCustomer) {
+      const emailErr = validateEmail(emailInput, true);
+      if (emailErr) errors.email = emailErr;
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setProfileTouched({ name: true, email: true, phone: true, deliveryAddress: true });
+      setProfileFieldErrors(errors);
+      setProfileFormError(Object.values(errors)[0] || 'Please fix the highlighted profile fields.');
+      return;
+    }
+
     if (currentCustomer) {
-      updateCustomerProfile({
-        name: editName.trim() || currentCustomer.name,
-        phone: editPhone.trim(),
-        deliveryAddress: editAddress.trim(),
-        preferredRoast,
-        preferredMethod,
+      setIsSavingProfile(true);
+      const res = await updateCustomerProfile({
+        name: validation.sanitized.name,
+        phone: validation.sanitized.phone,
+        deliveryAddress: validation.sanitized.deliveryAddress,
+        preferredRoast: validation.sanitized.preferredRoast as 'Light' | 'Medium' | 'Dark',
+        preferredMethod: validation.sanitized.preferredMethod as 'Pour-Over' | 'Espresso' | 'ColdDrip' | 'Cortado',
       });
+      setIsSavingProfile(false);
+      if (!res.success) {
+        setProfileFormError(res.error || 'Failed to update profile.');
+        if (res.fieldErrors) {
+          setProfileFieldErrors(res.fieldErrors);
+          const touched: Record<string, boolean> = {};
+          Object.keys(res.fieldErrors).forEach((k) => {
+            touched[k] = true;
+          });
+          setProfileTouched((prev) => ({ ...prev, ...touched }));
+        }
+      } else {
+        setProfileFieldErrors({});
+        setProfileFormError(null);
+      }
     } else {
-      setCustomerName(editName);
-      setCustomerEmail(emailInput);
+      setCustomerName(validation.sanitized.name);
+      setCustomerEmail(emailInput.trim().toLowerCase());
+      setProfileFieldErrors({});
+      setProfileFormError(null);
       addToast('Preferences saved locally', 'success');
     }
   };
@@ -234,11 +477,13 @@ export const CustomerProfileModal: React.FC = () => {
 
   const handleConvertGuestOrderToAccount = async (e: React.FormEvent, sourceOrder: Order) => {
     e.preventDefault();
-    setGuestConvertError(null);
-    if (guestConvertPassword.trim().length < 6) {
-      setGuestConvertError('Password must be at least 6 characters long.');
+    setGuestConvertTouched(true);
+    const passErr = validatePassword(guestConvertPassword, { required: true, isLogin: false });
+    if (passErr) {
+      setGuestConvertError(passErr);
       return;
     }
+    setGuestConvertError(null);
 
     setIsConvertingGuest(true);
     try {
@@ -251,10 +496,16 @@ export const CustomerProfileModal: React.FC = () => {
       });
       setIsConvertingGuest(false);
       if (!res.success) {
-        setGuestConvertError(res.error || 'Could not create member account.');
+        setGuestConvertError(
+          res.fieldErrors?.password ||
+            res.fieldErrors?.email ||
+            res.error ||
+            'Could not create member account.'
+        );
       } else {
         setShowGuestConvertForm(false);
         setGuestConvertPassword('');
+        setGuestConvertTouched(false);
         setActiveTab('history');
       }
     } catch (err: any) {
@@ -400,7 +651,7 @@ export const CustomerProfileModal: React.FC = () => {
               <button
                 onClick={() => {
                   setAuthMode('signin');
-                  setAuthError(null);
+                  clearAuthValidation();
                 }}
                 className={`flex-1 py-2 text-xs font-mono uppercase tracking-wider rounded-xl transition-all cursor-pointer ${
                   authMode === 'signin'
@@ -413,7 +664,7 @@ export const CustomerProfileModal: React.FC = () => {
               <button
                 onClick={() => {
                   setAuthMode('signup');
-                  setAuthError(null);
+                  clearAuthValidation();
                 }}
                 className={`flex-1 py-2 text-xs font-mono uppercase tracking-wider rounded-xl transition-all cursor-pointer ${
                   authMode === 'signup'
@@ -427,15 +678,31 @@ export const CustomerProfileModal: React.FC = () => {
 
             {/* Error Message if any */}
             {authError && (
-              <div className="max-w-md mx-auto p-3.5 bg-rose-950/60 border border-rose-500/40 rounded-xl text-rose-300 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{authError}</span>
+              <div className="max-w-md mx-auto p-3.5 bg-rose-950/60 border border-rose-500/40 rounded-xl text-rose-300 text-xs flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{authError}</span>
+                </div>
+                {authMode === 'signup' &&
+                  (authError.toLowerCase().includes('already registered') ||
+                    authError.toLowerCase().includes('already exists')) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('signin');
+                        clearAuthValidation();
+                      }}
+                      className="text-[11px] font-mono underline text-[#D6A66A] hover:text-[#F5EFE6] whitespace-nowrap cursor-pointer"
+                    >
+                      Sign In
+                    </button>
+                  )}
               </div>
             )}
 
             {/* SIGN IN FORM */}
             {authMode === 'signin' && (
-              <form onSubmit={handleLoginSubmit} className="max-w-md mx-auto glass-card p-6 rounded-2xl border border-[#D6A66A]/25 space-y-4">
+              <form noValidate onSubmit={handleLoginSubmit} className="max-w-md mx-auto glass-card p-6 rounded-2xl border border-[#D6A66A]/25 space-y-4">
                 <div className="text-center space-y-1 pb-2">
                   <h4 className="font-serif text-xl text-[#F5EFE6]">Welcome Back to Atelier</h4>
                   <p className="text-xs text-[#D9C5AE]/70 font-light">
@@ -444,37 +711,63 @@ export const CustomerProfileModal: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1.5">
-                    Customer Email
+                  <label htmlFor="signin-email" className="block text-[11px] font-mono text-[#D9C5AE] mb-1.5">
+                    Customer Email *
                   </label>
                   <div className="relative">
                     <User className="w-4 h-4 text-[#D6A66A]/60 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
+                      id="signin-email"
                       type="email"
-                      required
                       placeholder="e.g. claire.b@example.com"
                       value={authEmail}
-                      onChange={(e) => setAuthEmail(e.target.value)}
-                      className="w-full text-xs pl-9 pr-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleAuthFieldChange('email', e.target.value)}
+                      onBlur={(e) => handleAuthFieldBlur('email', e.target.value)}
+                      aria-invalid={Boolean(authTouched.email && authFieldErrors.email)}
+                      aria-describedby={authTouched.email && authFieldErrors.email ? 'signin-email-err' : undefined}
+                      className={`w-full text-xs pl-9 pr-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                        authTouched.email && authFieldErrors.email
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
                   </div>
+                  {authTouched.email && authFieldErrors.email && (
+                    <p id="signin-email-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{authFieldErrors.email}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1.5">
-                    Account Password
+                  <label htmlFor="signin-password" className="block text-[11px] font-mono text-[#D9C5AE] mb-1.5">
+                    Account Password *
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-[#D6A66A]/60 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
+                      id="signin-password"
                       type="password"
-                      required
                       placeholder="••••••••"
                       value={authPassword}
-                      onChange={(e) => setAuthPassword(e.target.value)}
-                      className="w-full text-xs pl-9 pr-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleAuthFieldChange('password', e.target.value)}
+                      onBlur={(e) => handleAuthFieldBlur('password', e.target.value)}
+                      aria-invalid={Boolean(authTouched.password && authFieldErrors.password)}
+                      aria-describedby={authTouched.password && authFieldErrors.password ? 'signin-password-err' : undefined}
+                      className={`w-full text-xs pl-9 pr-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                        authTouched.password && authFieldErrors.password
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
                   </div>
+                  {authTouched.password && authFieldErrors.password && (
+                    <p id="signin-password-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{authFieldErrors.password}</span>
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -498,7 +791,10 @@ export const CustomerProfileModal: React.FC = () => {
                   <div>
                     <button
                       type="button"
-                      onClick={() => setAuthMode('guest')}
+                      onClick={() => {
+                        clearAuthValidation();
+                        setAuthMode('guest');
+                      }}
                       className="text-xs text-[#D9C5AE]/70 hover:text-[#D6A66A] transition-colors cursor-pointer"
                     >
                       Just want to track a guest order? <span className="underline">Guest Lookup</span>
@@ -510,7 +806,7 @@ export const CustomerProfileModal: React.FC = () => {
 
             {/* SIGN UP FORM */}
             {authMode === 'signup' && (
-              <form onSubmit={handleRegisterSubmit} className="max-w-md mx-auto glass-card p-6 rounded-2xl border border-[#D6A66A]/25 space-y-3.5">
+              <form noValidate onSubmit={handleRegisterSubmit} className="max-w-md mx-auto glass-card p-6 rounded-2xl border border-[#D6A66A]/25 space-y-3.5">
                 <div className="text-center space-y-1 pb-1">
                   <h4 className="font-serif text-xl text-[#F5EFE6]">Join Aroma House Atelier</h4>
                   <p className="text-xs text-[#D9C5AE]/70 font-light">
@@ -527,72 +823,155 @@ export const CustomerProfileModal: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                  <label htmlFor="signup-name" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                     Full Name *
                   </label>
                   <input
+                    id="signup-name"
                     type="text"
-                    required
                     placeholder="e.g. Julian Vance"
                     value={authName}
-                    onChange={(e) => setAuthName(e.target.value)}
-                    className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                    onChange={(e) => handleAuthFieldChange('name', e.target.value)}
+                    onBlur={(e) => handleAuthFieldBlur('name', e.target.value)}
+                    aria-invalid={Boolean(authTouched.name && authFieldErrors.name)}
+                    aria-describedby={authTouched.name && authFieldErrors.name ? 'signup-name-err' : undefined}
+                    className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                      authTouched.name && authFieldErrors.name
+                        ? 'border-rose-500/80 focus:border-rose-400'
+                        : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                    }`}
                   />
+                  {authTouched.name && authFieldErrors.name && (
+                    <p id="signup-name-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{authFieldErrors.name}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                  <label htmlFor="signup-email" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                     Email Address *
                   </label>
                   <input
+                    id="signup-email"
                     type="email"
-                    required
                     placeholder="e.g. julian@example.com"
                     value={authEmail}
-                    onChange={(e) => setAuthEmail(e.target.value)}
-                    className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                    onChange={(e) => handleAuthFieldChange('email', e.target.value)}
+                    onBlur={(e) => handleAuthFieldBlur('email', e.target.value)}
+                    aria-invalid={Boolean(authTouched.email && authFieldErrors.email)}
+                    aria-describedby={authTouched.email && authFieldErrors.email ? 'signup-email-err' : undefined}
+                    className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                      authTouched.email && authFieldErrors.email
+                        ? 'border-rose-500/80 focus:border-rose-400'
+                        : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                    }`}
                   />
+                  {authTouched.email && authFieldErrors.email && (
+                    <p id="signup-email-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{authFieldErrors.email}</span>
+                      </span>
+                      {(authFieldErrors.email.toLowerCase().includes('already registered') ||
+                        authFieldErrors.email.toLowerCase().includes('already exists')) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthMode('signin');
+                            clearAuthValidation();
+                          }}
+                          className="font-mono underline text-[#D6A66A] hover:text-[#F5EFE6] whitespace-nowrap cursor-pointer"
+                        >
+                          Sign In Instead
+                        </button>
+                      )}
+                    </p>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                  <label htmlFor="signup-password" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                     Password (min. 6 characters) *
                   </label>
                   <input
+                    id="signup-password"
                     type="password"
-                    required
-                    minLength={6}
                     placeholder="Create a secure password"
                     value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                    onChange={(e) => handleAuthFieldChange('password', e.target.value)}
+                    onBlur={(e) => handleAuthFieldBlur('password', e.target.value)}
+                    aria-invalid={Boolean(authTouched.password && authFieldErrors.password)}
+                    aria-describedby={authTouched.password && authFieldErrors.password ? 'signup-password-err' : undefined}
+                    className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                      authTouched.password && authFieldErrors.password
+                        ? 'border-rose-500/80 focus:border-rose-400'
+                        : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                    }`}
                   />
+                  {authTouched.password && authFieldErrors.password && (
+                    <p id="signup-password-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{authFieldErrors.password}</span>
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                   <div>
-                    <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                    <label htmlFor="signup-phone" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                       Phone (Optional)
                     </label>
                     <input
+                      id="signup-phone"
                       type="tel"
                       placeholder="+1 (555) 000-0000"
                       value={authPhone}
-                      onChange={(e) => setAuthPhone(e.target.value)}
-                      className="w-full text-xs px-3.5 py-2 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleAuthFieldChange('phone', e.target.value)}
+                      onBlur={(e) => handleAuthFieldBlur('phone', e.target.value)}
+                      aria-invalid={Boolean(authTouched.phone && authFieldErrors.phone)}
+                      aria-describedby={authTouched.phone && authFieldErrors.phone ? 'signup-phone-err' : undefined}
+                      className={`w-full text-xs px-3.5 py-2 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                        authTouched.phone && authFieldErrors.phone
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
+                    {authTouched.phone && authFieldErrors.phone && (
+                      <p id="signup-phone-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{authFieldErrors.phone}</span>
+                      </p>
+                    )}
                   </div>
                   <div>
-                    <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                    <label htmlFor="signup-address" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                       Delivery Address
                     </label>
                     <input
+                      id="signup-address"
                       type="text"
                       placeholder="e.g. 742 Evergreen Terr"
                       value={authAddress}
-                      onChange={(e) => setAuthAddress(e.target.value)}
-                      className="w-full text-xs px-3.5 py-2 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleAuthFieldChange('deliveryAddress', e.target.value)}
+                      onBlur={(e) => handleAuthFieldBlur('deliveryAddress', e.target.value)}
+                      aria-invalid={Boolean(authTouched.deliveryAddress && authFieldErrors.deliveryAddress)}
+                      aria-describedby={
+                        authTouched.deliveryAddress && authFieldErrors.deliveryAddress ? 'signup-address-err' : undefined
+                      }
+                      className={`w-full text-xs px-3.5 py-2 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                        authTouched.deliveryAddress && authFieldErrors.deliveryAddress
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
+                    {authTouched.deliveryAddress && authFieldErrors.deliveryAddress && (
+                      <p id="signup-address-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{authFieldErrors.deliveryAddress}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -608,7 +987,10 @@ export const CustomerProfileModal: React.FC = () => {
                 <div className="pt-2 text-center">
                   <button
                     type="button"
-                    onClick={() => setAuthMode('guest')}
+                    onClick={() => {
+                      clearAuthValidation();
+                      setAuthMode('guest');
+                    }}
                     className="text-xs text-[#D9C5AE]/70 hover:text-[#D6A66A] transition-colors cursor-pointer"
                   >
                     Prefer to order as a guest? <span className="underline">Guest Lookup</span>
@@ -688,43 +1070,65 @@ export const CustomerProfileModal: React.FC = () => {
               {activeTab === 'history' && (
                 <div className="space-y-6">
                   {/* Email Lookup Bar (Available to search or switch view) */}
-                  <form
-                    onSubmit={handleSearchEmail}
-                    className="glass-card p-3 rounded-2xl border border-[#D6A66A]/20 flex flex-col sm:flex-row items-center gap-3 justify-between"
-                  >
-                    <div className="flex items-center gap-2 w-full sm:w-auto flex-1">
-                      <Search className="w-4 h-4 text-[#D9C5AE]/50 shrink-0 ml-2" />
-                      <input
-                        type="email"
-                        value={emailInput}
-                        onChange={(e) => setEmailInput(e.target.value)}
-                        placeholder="Search customer email..."
-                        className="w-full text-xs px-2 py-1.5 bg-transparent text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none"
-                      />
-                    </div>
+                  <div className="space-y-1.5">
+                    <form
+                      noValidate
+                      onSubmit={handleSearchEmail}
+                      className={`glass-card p-3 rounded-2xl border flex flex-col sm:flex-row items-center gap-3 justify-between transition-colors ${
+                        lookupEmailTouched && lookupEmailError ? 'border-rose-500/80' : 'border-[#D6A66A]/20'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 w-full sm:w-auto flex-1">
+                        <Search className="w-4 h-4 text-[#D9C5AE]/50 shrink-0 ml-2" />
+                        <input
+                          type="email"
+                          value={emailInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setEmailInput(val);
+                            setLookupEmailTouched(true);
+                            setLookupEmailError(validateEmail(val, true));
+                          }}
+                          onBlur={(e) => {
+                            setLookupEmailTouched(true);
+                            setLookupEmailError(validateEmail(e.target.value, true));
+                          }}
+                          aria-invalid={Boolean(lookupEmailTouched && lookupEmailError)}
+                          aria-describedby={lookupEmailTouched && lookupEmailError ? 'lookup-email-err' : undefined}
+                          placeholder="Search customer email..."
+                          className="w-full text-xs px-2 py-1.5 bg-transparent text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none"
+                        />
+                      </div>
 
-                    <div className="flex items-center gap-2 w-full sm:w-auto">
-                      {/* Status Filter */}
-                      <select
-                        value={statusFilter}
-                        onChange={(e) => setStatusFilter(e.target.value)}
-                        className="text-xs px-2.5 py-1.5 bg-[#24150F] border border-[#D6A66A]/20 rounded-lg text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A] cursor-pointer"
-                      >
-                        <option value="all">All Statuses</option>
-                        <option value="pending">Pending</option>
-                        <option value="confirmed">Confirmed</option>
-                        <option value="preparing">Brewing / Preparing</option>
-                        <option value="completed">Completed</option>
-                      </select>
+                      <div className="flex items-center gap-2 w-full sm:w-auto">
+                        {/* Status Filter */}
+                        <select
+                          value={statusFilter}
+                          onChange={(e) => setStatusFilter(e.target.value)}
+                          className="text-xs px-2.5 py-1.5 bg-[#24150F] border border-[#D6A66A]/20 rounded-lg text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A] cursor-pointer"
+                        >
+                          <option value="all">All Statuses</option>
+                          <option value="pending">Pending</option>
+                          <option value="confirmed">Confirmed</option>
+                          <option value="preparing">Brewing / Preparing</option>
+                          <option value="completed">Completed</option>
+                        </select>
 
-                      <button
-                        type="submit"
-                        className="px-4 py-1.5 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-lg transition-all cursor-pointer whitespace-nowrap"
-                      >
-                        Search Orders
-                      </button>
-                    </div>
-                  </form>
+                        <button
+                          type="submit"
+                          className="px-4 py-1.5 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-lg transition-all cursor-pointer whitespace-nowrap"
+                        >
+                          Search Orders
+                        </button>
+                      </div>
+                    </form>
+                    {lookupEmailTouched && lookupEmailError && (
+                      <p id="lookup-email-err" role="alert" className="px-2 text-[11px] text-rose-400 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lookupEmailError}</span>
+                      </p>
+                    )}
+                  </div>
 
                   {/* Highlighted Guest-to-Member Conversion Banner when viewing guest orders */}
                   {!currentCustomer && customerOrders.length > 0 && (
@@ -757,6 +1161,7 @@ export const CustomerProfileModal: React.FC = () => {
 
                       {showGuestConvertForm && (
                         <form
+                          noValidate
                           onSubmit={(e) => handleConvertGuestOrderToAccount(e, customerOrders[0])}
                           className="pt-3 border-t border-[#D6A66A]/25 space-y-3"
                         >
@@ -779,12 +1184,25 @@ export const CustomerProfileModal: React.FC = () => {
                             <div className="relative flex-1">
                               <input
                                 type={showGuestConvertPassword ? 'text' : 'password'}
-                                required
-                                minLength={6}
                                 placeholder="Choose password (min. 6 characters)"
                                 value={guestConvertPassword}
-                                onChange={(e) => setGuestConvertPassword(e.target.value)}
-                                className="w-full text-xs pl-3.5 pr-10 py-2.5 bg-[#180D09]/90 border border-[#D6A66A]/40 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none focus:border-[#D6A66A]"
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setGuestConvertPassword(val);
+                                  setGuestConvertTouched(true);
+                                  setGuestConvertError(validatePassword(val, { required: true, isLogin: false }));
+                                }}
+                                onBlur={(e) => {
+                                  setGuestConvertTouched(true);
+                                  setGuestConvertError(validatePassword(e.target.value, { required: true, isLogin: false }));
+                                }}
+                                aria-invalid={Boolean(guestConvertTouched && guestConvertError)}
+                                aria-describedby={guestConvertTouched && guestConvertError ? 'guest-convert-pass-err' : undefined}
+                                className={`w-full text-xs pl-3.5 pr-10 py-2.5 bg-[#180D09]/90 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none transition-colors ${
+                                  guestConvertTouched && guestConvertError
+                                    ? 'border-rose-500/80 focus:border-rose-400'
+                                    : 'border-[#D6A66A]/40 focus:border-[#D6A66A]'
+                                }`}
                               />
                               <button
                                 type="button"
@@ -807,6 +1225,7 @@ export const CustomerProfileModal: React.FC = () => {
                               onClick={() => {
                                 setShowGuestConvertForm(false);
                                 setGuestConvertError(null);
+                                setGuestConvertTouched(false);
                               }}
                               className="px-3.5 py-2.5 text-xs text-[#D9C5AE] hover:text-[#F5EFE6] bg-[#180D09]/70 rounded-xl border border-[#D6A66A]/20 cursor-pointer"
                             >
@@ -815,16 +1234,22 @@ export const CustomerProfileModal: React.FC = () => {
                           </div>
 
                           {guestConvertError && (
-                            <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-300 flex items-center justify-between gap-2">
+                            <div
+                              id="guest-convert-pass-err"
+                              role="alert"
+                              className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-300 flex items-center justify-between gap-2"
+                            >
                               <div className="flex items-center gap-2">
                                 <AlertCircle className="w-4 h-4 shrink-0" />
                                 <span>{guestConvertError}</span>
                               </div>
-                              {guestConvertError.toLowerCase().includes('already exists') && (
+                              {(guestConvertError.toLowerCase().includes('already exists') ||
+                                guestConvertError.toLowerCase().includes('already registered')) && (
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setAuthEmail(customerOrders[0].customerEmail);
+                                    clearAuthValidation();
                                     setAuthMode('signin');
                                   }}
                                   className="text-[11px] font-mono underline text-[#D6A66A] hover:text-[#F5EFE6] whitespace-nowrap cursor-pointer"
@@ -1138,60 +1563,125 @@ export const CustomerProfileModal: React.FC = () => {
                       </p>
                     </div>
 
+                    {profileFormError && (
+                      <div className="p-3 bg-rose-950/60 border border-rose-500/40 rounded-xl text-rose-300 text-xs flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                        <span>{profileFormError}</span>
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
-                          Full Name
+                        <label htmlFor="profile-name" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                          Full Name *
                         </label>
                         <input
+                          id="profile-name"
                           type="text"
                           value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                          onChange={(e) => handleProfileFieldChange('name', e.target.value)}
+                          onBlur={(e) => handleProfileFieldBlur('name', e.target.value)}
+                          aria-invalid={Boolean(profileTouched.name && profileFieldErrors.name)}
+                          aria-describedby={profileTouched.name && profileFieldErrors.name ? 'profile-name-err' : undefined}
+                          className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                            profileTouched.name && profileFieldErrors.name
+                              ? 'border-rose-500/80 focus:border-rose-400'
+                              : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                          }`}
                         />
+                        {profileTouched.name && profileFieldErrors.name && (
+                          <p id="profile-name-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{profileFieldErrors.name}</span>
+                          </p>
+                        )}
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                        <label htmlFor="profile-email" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                           Email Address
                         </label>
                         <input
+                          id="profile-email"
                           type="email"
                           disabled={!!currentCustomer}
                           value={currentCustomer?.email || emailInput}
-                          onChange={(e) => setEmailInput(e.target.value)}
-                          className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A] ${
-                            currentCustomer ? 'opacity-70 cursor-not-allowed' : ''
+                          onChange={(e) => handleProfileFieldChange('email', e.target.value)}
+                          onBlur={(e) => handleProfileFieldBlur('email', e.target.value)}
+                          aria-invalid={Boolean(!currentCustomer && profileTouched.email && profileFieldErrors.email)}
+                          aria-describedby={!currentCustomer && profileTouched.email && profileFieldErrors.email ? 'profile-email-err' : undefined}
+                          className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                            currentCustomer
+                              ? 'opacity-70 cursor-not-allowed border-[#D6A66A]/25'
+                              : profileTouched.email && profileFieldErrors.email
+                              ? 'border-rose-500/80 focus:border-rose-400'
+                              : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
                           }`}
                         />
+                        {!currentCustomer && profileTouched.email && profileFieldErrors.email && (
+                          <p id="profile-email-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{profileFieldErrors.email}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                        <label htmlFor="profile-phone" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                           Contact Phone
                         </label>
                         <input
+                          id="profile-phone"
                           type="tel"
                           placeholder="+1 (555) 234-5678"
                           value={editPhone}
-                          onChange={(e) => setEditPhone(e.target.value)}
-                          className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                          onChange={(e) => handleProfileFieldChange('phone', e.target.value)}
+                          onBlur={(e) => handleProfileFieldBlur('phone', e.target.value)}
+                          aria-invalid={Boolean(profileTouched.phone && profileFieldErrors.phone)}
+                          aria-describedby={profileTouched.phone && profileFieldErrors.phone ? 'profile-phone-err' : undefined}
+                          className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                            profileTouched.phone && profileFieldErrors.phone
+                              ? 'border-rose-500/80 focus:border-rose-400'
+                              : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                          }`}
                         />
+                        {profileTouched.phone && profileFieldErrors.phone && (
+                          <p id="profile-phone-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{profileFieldErrors.phone}</span>
+                          </p>
+                        )}
                       </div>
 
                       <div>
-                        <label className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
+                        <label htmlFor="profile-address" className="block text-[11px] font-mono text-[#D9C5AE] mb-1">
                           Default Delivery Address
                         </label>
                         <input
+                          id="profile-address"
                           type="text"
                           placeholder="e.g. 742 Evergreen Terrace, Seattle, WA"
                           value={editAddress}
-                          onChange={(e) => setEditAddress(e.target.value)}
-                          className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] focus:outline-none focus:border-[#D6A66A]"
+                          onChange={(e) => handleProfileFieldChange('deliveryAddress', e.target.value)}
+                          onBlur={(e) => handleProfileFieldBlur('deliveryAddress', e.target.value)}
+                          aria-invalid={Boolean(profileTouched.deliveryAddress && profileFieldErrors.deliveryAddress)}
+                          aria-describedby={
+                            profileTouched.deliveryAddress && profileFieldErrors.deliveryAddress ? 'profile-address-err' : undefined
+                          }
+                          className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] focus:outline-none transition-colors ${
+                            profileTouched.deliveryAddress && profileFieldErrors.deliveryAddress
+                              ? 'border-rose-500/80 focus:border-rose-400'
+                              : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                          }`}
                         />
+                        {profileTouched.deliveryAddress && profileFieldErrors.deliveryAddress && (
+                          <p id="profile-address-err" role="alert" className="mt-1 text-[11px] text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{profileFieldErrors.deliveryAddress}</span>
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1230,11 +1720,13 @@ export const CustomerProfileModal: React.FC = () => {
 
                     <div className="pt-3 flex justify-end">
                       <button
+                        type="button"
                         onClick={handleSaveProfile}
-                        className="px-6 py-2.5 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all cursor-pointer shadow-md active:scale-95 flex items-center gap-1.5"
+                        disabled={isSavingProfile}
+                        className="px-6 py-2.5 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all cursor-pointer shadow-md active:scale-95 flex items-center gap-1.5 disabled:opacity-50"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>Save Profile & Preferences</span>
+                        <span>{isSavingProfile ? 'Saving...' : 'Save Profile & Preferences'}</span>
                       </button>
                     </div>
                   </div>

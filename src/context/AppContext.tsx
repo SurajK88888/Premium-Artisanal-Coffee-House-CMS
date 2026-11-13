@@ -12,6 +12,12 @@ import {
   syncAdminToSupabase,
   fetchAdminFromSupabase,
 } from '../services/supabase';
+import {
+  validateRegistrationOnServer,
+  validateLoginOnServer,
+  validateAdminLoginOnServer,
+  validateProfileOnServer,
+} from '../services/validationApi';
 
 interface Toast {
   id: string;
@@ -47,18 +53,26 @@ interface AppContextType {
   customerName: string;
   setCustomerName: (name: string) => void;
   currentCustomer: CustomerUser | null;
-  loginCustomer: (email: string, pass: string) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
+  loginCustomer: (
+    email: string,
+    pass: string
+  ) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
   registerCustomer: (data: {
     name: string;
     email: string;
     password: string;
     phone?: string;
     deliveryAddress?: string;
-  }) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
-  updateCustomerProfile: (updates: Partial<CustomerUser>) => void;
+  }) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
+  updateCustomerProfile: (
+    updates: Partial<CustomerUser>
+  ) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
   logoutCustomer: () => void;
   currentUser: AdminUser | null;
-  loginAdmin: (email: string, pass: string) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
+  loginAdmin: (
+    email: string,
+    pass: string
+  ) => Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }>;
   logoutAdmin: () => void;
   toasts: Toast[];
   addToast: (message: string, type?: 'success' | 'info' | 'error') => void;
@@ -291,8 +305,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
 
-  const loginAdmin = async (email: string, pass: string): Promise<{ success: boolean; error?: string }> => {
-    const res = StorageService.loginAdmin(email, pass);
+  const loginAdmin = async (
+    email: string,
+    pass: string
+  ): Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }> => {
+    const serverCheck = await validateAdminLoginOnServer({ email, password: pass });
+    if (!serverCheck.success) {
+      return {
+        success: false,
+        error: serverCheck.error || 'Please enter valid credentials.',
+        fieldErrors: serverCheck.fieldErrors,
+      };
+    }
+
+    const cleanEmail = serverCheck.sanitized?.email || email.trim().toLowerCase();
+    const cleanPass = serverCheck.sanitized?.password || pass.trim();
+
+    const res = StorageService.loginAdmin(cleanEmail, cleanPass);
     if (res.success && res.user) {
       setCurrentUser(res.user);
       navigate('admin');
@@ -302,8 +331,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // Check Supabase admins table for remote administrators
     try {
-      const remoteAdmin = await fetchAdminFromSupabase(email);
-      if (remoteAdmin && remoteAdmin.password === pass.trim()) {
+      const remoteAdmin = await fetchAdminFromSupabase(cleanEmail);
+      if (remoteAdmin && remoteAdmin.password === cleanPass) {
         StorageService.addAdminAccount({
           email: remoteAdmin.email,
           name: remoteAdmin.name,
@@ -339,13 +368,21 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addToast('Signed out of Admin Console', 'info');
   };
 
-  const loginCustomer = async (email: string, pass: string): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanPass = pass.trim();
-
-    if (!cleanEmail || !cleanPass) {
-      return { success: false, error: 'Please enter both your email address and password.' };
+  const loginCustomer = async (
+    email: string,
+    pass: string
+  ): Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }> => {
+    const serverCheck = await validateLoginOnServer({ email, password: pass });
+    if (!serverCheck.success) {
+      return {
+        success: false,
+        error: serverCheck.error || 'Please enter a valid email and password.',
+        fieldErrors: serverCheck.fieldErrors,
+      };
     }
+
+    const cleanEmail = serverCheck.sanitized?.email || email.trim().toLowerCase();
+    const cleanPass = serverCheck.sanitized?.password || pass.trim();
 
     // 1. Verify against local customer accounts (supports both sha256: hashes and legacy plaintext)
     const accounts = StorageService.getCustomerAccounts();
@@ -361,7 +398,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         addToast(`Welcome back, ${user.name}!`, 'success');
         return { success: true };
       }
-      return { success: false, error: 'Incorrect password for this customer account. Please try again.' };
+      return {
+        success: false,
+        error: 'Incorrect password for this customer account. Please try again.',
+        fieldErrors: { password: 'Incorrect password for this account.' },
+      };
     }
 
     // 2. Check Supabase if account exists in database but not in local storage
@@ -395,7 +436,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           addToast(`Welcome back, ${localUser.name}!`, 'success');
           return { success: true };
         }
-        return { success: false, error: 'Incorrect password for this customer account.' };
+        return {
+          success: false,
+          error: 'Incorrect password for this customer account.',
+          fieldErrors: { password: 'Incorrect password for this account.' },
+        };
       }
     } catch (e) {
       console.warn('Supabase customer login lookup failed:', e);
@@ -404,6 +449,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return {
       success: false,
       error: `No customer account found with "${email}". Please verify your email or create a new account.`,
+      fieldErrors: { email: 'No account found with this email address.' },
     };
   };
 
@@ -413,36 +459,48 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     password: string;
     phone?: string;
     deliveryAddress?: string;
-  }): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = data.email.trim().toLowerCase();
-    const cleanPass = data.password.trim();
-
-    if (!data.name.trim() || !cleanEmail || !cleanPass) {
-      return { success: false, error: 'Please fill in your name, email, and choose a password.' };
+  }): Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }> => {
+    // 1. Server-side validation & Supabase database email uniqueness check
+    const serverCheck = await validateRegistrationOnServer(data);
+    if (!serverCheck.success) {
+      return {
+        success: false,
+        error: serverCheck.error || 'Please correct the highlighted fields.',
+        fieldErrors: serverCheck.fieldErrors,
+      };
     }
-    if (cleanPass.length < 6) {
-      return { success: false, error: 'Password must be at least 6 characters long.' };
-    }
 
-    // Check Supabase too so duplicate accounts across devices don't silently overwrite
-    if (isSupabaseConfigured()) {
+    const cleanName = serverCheck.sanitized?.name || data.name.trim();
+    const cleanEmail = serverCheck.sanitized?.email || data.email.trim().toLowerCase();
+    const cleanPass = serverCheck.sanitized?.password || data.password.trim();
+    const cleanPhone = serverCheck.sanitized?.phone ?? data.phone?.trim();
+    const cleanAddress = serverCheck.sanitized?.deliveryAddress ?? data.deliveryAddress?.trim();
+
+    // 2. Fallback remote check if server route couldn't reach Supabase
+    if (!serverCheck.dbChecked && isSupabaseConfigured()) {
       try {
         const existingRemote = await fetchCustomerFromSupabase(cleanEmail);
         if (existingRemote) {
+          const msg = `An account for "${data.email}" already exists. Please sign in instead.`;
           return {
             success: false,
-            error: `An account for "${data.email}" already exists. Please sign in instead.`,
+            error: msg,
+            fieldErrors: { email: msg },
           };
         }
       } catch {
-        // Proceed with local check if remote lookup fails
+        // Proceed with local uniqueness check if offline
       }
     }
 
     const passwordHash = await hashPassword(cleanEmail, cleanPass);
     const res = StorageService.registerCustomer({
-      ...data,
+      name: cleanName,
+      email: cleanEmail,
+      password: cleanPass,
       passwordHash,
+      phone: cleanPhone,
+      deliveryAddress: cleanAddress,
     });
 
     if (res.success && res.user) {
@@ -464,19 +522,57 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addToast(`Welcome to Aroma House, ${res.user.name}! +100 Welcome Points awarded!`, 'success');
       return { success: true };
     }
-    return { success: false, error: res.error || 'Registration failed' };
+
+    const errMsg = res.error || 'Registration failed';
+    const fieldErrors: Record<string, string> | undefined = errMsg.toLowerCase().includes('already exists')
+      ? { email: errMsg }
+      : undefined;
+
+    return { success: false, error: errMsg, fieldErrors };
   };
 
-  const updateCustomerProfile = (updates: Partial<CustomerUser>) => {
-    if (!currentCustomer) return;
-    const updated = StorageService.updateCustomerProfile(currentCustomer.id, updates);
+  const updateCustomerProfile = async (
+    updates: Partial<CustomerUser>
+  ): Promise<{ success: boolean; error?: string; fieldErrors?: Record<string, string> }> => {
+    if (!currentCustomer) {
+      return { success: false, error: 'Please sign in to update your profile.' };
+    }
+
+    const serverCheck = await validateProfileOnServer({
+      name: updates.name ?? currentCustomer.name,
+      phone: updates.phone ?? currentCustomer.phone ?? '',
+      deliveryAddress: updates.deliveryAddress ?? currentCustomer.deliveryAddress ?? '',
+      preferredRoast: updates.preferredRoast ?? currentCustomer.preferredRoast ?? 'Medium',
+      preferredMethod: updates.preferredMethod ?? currentCustomer.preferredMethod ?? 'Pour-Over',
+    });
+
+    if (!serverCheck.success) {
+      return {
+        success: false,
+        error: serverCheck.error || 'Please fix the highlighted profile fields.',
+        fieldErrors: serverCheck.fieldErrors,
+      };
+    }
+
+    const sanitizedUpdates: Partial<CustomerUser> = {
+      ...updates,
+      name: serverCheck.sanitized?.name ?? updates.name,
+      phone: serverCheck.sanitized?.phone ?? updates.phone,
+      deliveryAddress: serverCheck.sanitized?.deliveryAddress ?? updates.deliveryAddress,
+      preferredRoast: serverCheck.sanitized?.preferredRoast ?? updates.preferredRoast,
+      preferredMethod: serverCheck.sanitized?.preferredMethod ?? updates.preferredMethod,
+    };
+
+    const updated = StorageService.updateCustomerProfile(currentCustomer.id, sanitizedUpdates);
     if (updated) {
       setCurrentCustomer(updated);
       if (updated.email) setCustomerEmail(updated.email);
       if (updated.name) setCustomerName(updated.name);
       syncCustomerToSupabase(updated).catch(console.warn);
       addToast('Profile preferences updated', 'success');
+      return { success: true };
     }
+    return { success: false, error: 'Could not update profile.' };
   };
 
 

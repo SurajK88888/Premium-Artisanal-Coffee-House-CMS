@@ -14,6 +14,16 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Order } from '../types';
+import {
+  validateName,
+  validatePhone,
+  validateEmail,
+  validateDeliveryAddress,
+  validateSpecialNotes,
+  validatePassword,
+  validateOrderPayload,
+} from '../utils/validation';
+import { validateOrderOnServer } from '../services/validationApi';
 
 export const CheckoutModal: React.FC = () => {
   const {
@@ -34,12 +44,17 @@ export const CheckoutModal: React.FC = () => {
   const [address, setAddress] = useState('');
   const [specialNotes, setSpecialNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
 
   // Guest post-order account creation state
   const [orderedAsGuest, setOrderedAsGuest] = useState(false);
   const [showCreateAccountForm, setShowCreateAccountForm] = useState(false);
   const [guestPassword, setGuestPassword] = useState('');
+  const [guestPasswordError, setGuestPasswordError] = useState<string | null>(null);
+  const [guestPasswordTouched, setGuestPasswordTouched] = useState(false);
   const [showGuestPassword, setShowGuestPassword] = useState(false);
   const [isCreatingAccount, setIsCreatingAccount] = useState(false);
   const [guestAccountError, setGuestAccountError] = useState<string | null>(null);
@@ -70,37 +85,152 @@ export const CheckoutModal: React.FC = () => {
   const deliveryFee = effectiveDeliveryType === 'delivery' ? 3.5 : 0;
   const grandTotal = cartTotal + tax + deliveryFee;
 
-  const handlePlaceOrder = (e: React.FormEvent) => {
+  const validateCheckoutField = (
+    field: 'name' | 'phone' | 'email' | 'address' | 'specialNotes',
+    value: string
+  ): string | null => {
+    switch (field) {
+      case 'name':
+        return validateName(value, true);
+      case 'phone':
+        return validatePhone(value, true);
+      case 'email':
+        return validateEmail(value, true);
+      case 'address':
+        return validateDeliveryAddress(value, effectiveDeliveryType === 'delivery');
+      case 'specialNotes':
+        return validateSpecialNotes(value);
+    }
+  };
+
+  const handleCheckoutFieldChange = (
+    field: 'name' | 'phone' | 'email' | 'address' | 'specialNotes',
+    value: string
+  ) => {
+    if (field === 'name') setName(value);
+    else if (field === 'phone') setPhone(value);
+    else if (field === 'email') setEmail(value);
+    else if (field === 'address') setAddress(value);
+    else setSpecialNotes(value);
+
+    setFormError(null);
+    const err = validateCheckoutField(field, value);
+    setFieldErrors((prev) => {
+      const next = { ...prev };
+      if (err && (touched[field] || value.trim().length > 0)) {
+        next[field] = err;
+      } else if (!err) {
+        delete next[field];
+      }
+      return next;
+    });
+  };
+
+  const handleCheckoutFieldBlur = (
+    field: 'name' | 'phone' | 'email' | 'address' | 'specialNotes',
+    value: string
+  ) => {
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    const err = validateCheckoutField(field, value);
+    setFieldErrors((prev) => {
+      const next = { ...prev };
+      if (err) next[field] = err;
+      else delete next[field];
+      return next;
+    });
+  };
+
+  const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
-    if (!name.trim() || !email.trim() || !phone.trim()) {
-      setFormError('Please fill out all required contact fields.');
-      return;
-    }
-
     const safeDeliveryType: 'pickup' | 'delivery' = isGuest ? 'pickup' : deliveryType;
-    if (safeDeliveryType === 'delivery' && !address.trim()) {
-      setFormError('Please enter your delivery address.');
-      return;
-    }
-
-    const wasGuest = !currentCustomer;
-    const newOrder = submitOrder({
-      customerName: name.trim(),
-      customerEmail: email.trim(),
-      customerPhone: phone.trim(),
-      deliveryType: safeDeliveryType,
-      deliveryAddress: safeDeliveryType === 'delivery' ? address.trim() : undefined,
-      specialNotes: specialNotes.trim() || undefined,
+    setTouched({
+      name: true,
+      phone: true,
+      email: true,
+      address: safeDeliveryType === 'delivery',
+      specialNotes: true,
     });
 
-    setOrderedAsGuest(wasGuest);
-    setShowCreateAccountForm(false);
-    setGuestPassword('');
+    const localCheck = validateOrderPayload({
+      customerName: name,
+      customerEmail: email,
+      customerPhone: phone,
+      deliveryType: safeDeliveryType,
+      deliveryAddress: address,
+      specialNotes,
+      isGuest,
+    });
+
+    if (!localCheck.valid) {
+      setFieldErrors(localCheck.errors);
+      setFormError(Object.values(localCheck.errors)[0] || 'Please fix the highlighted checkout fields.');
+      return;
+    }
+
+    setIsPlacingOrder(true);
+    try {
+      const serverCheck = await validateOrderOnServer({
+        customerName: localCheck.sanitized.customerName,
+        customerEmail: localCheck.sanitized.customerEmail,
+        customerPhone: localCheck.sanitized.customerPhone,
+        deliveryType: safeDeliveryType,
+        deliveryAddress: localCheck.sanitized.deliveryAddress,
+        specialNotes: localCheck.sanitized.specialNotes,
+        isGuest,
+        items: cart,
+      });
+
+      if (!serverCheck.success) {
+        if (serverCheck.fieldErrors) setFieldErrors(serverCheck.fieldErrors);
+        setFormError(serverCheck.error || 'Order validation failed. Please review your details.');
+        setIsPlacingOrder(false);
+        return;
+      }
+
+      const clean = serverCheck.sanitized || localCheck.sanitized;
+      const wasGuest = !currentCustomer;
+      const newOrder = submitOrder({
+        customerName: clean.customerName,
+        customerEmail: clean.customerEmail,
+        customerPhone: clean.customerPhone,
+        deliveryType: safeDeliveryType,
+        deliveryAddress: safeDeliveryType === 'delivery' ? clean.deliveryAddress : undefined,
+        specialNotes: clean.specialNotes || undefined,
+      });
+
+      setFieldErrors({});
+      setTouched({});
+      setOrderedAsGuest(wasGuest);
+      setShowCreateAccountForm(false);
+      setGuestPassword('');
+      setGuestPasswordError(null);
+      setGuestPasswordTouched(false);
+      setGuestAccountError(null);
+      setGuestAccountCreated(false);
+      setCompletedOrder(newOrder);
+    } catch (err: any) {
+      setFormError(err?.message || 'Unable to validate your order right now. Please try again.');
+    } finally {
+      setIsPlacingOrder(false);
+    }
+  };
+
+  const handleGuestPasswordChange = (val: string) => {
+    setGuestPassword(val);
     setGuestAccountError(null);
-    setGuestAccountCreated(false);
-    setCompletedOrder(newOrder);
+    const err = validatePassword(val, { required: true, isLogin: false });
+    if (err && (guestPasswordTouched || val.length > 0)) {
+      setGuestPasswordError(err);
+    } else if (!err) {
+      setGuestPasswordError(null);
+    }
+  };
+
+  const handleGuestPasswordBlur = () => {
+    setGuestPasswordTouched(true);
+    setGuestPasswordError(validatePassword(guestPassword, { required: true, isLogin: false }));
   };
 
   const handleCreateGuestAccount = async (e: React.FormEvent) => {
@@ -108,8 +238,10 @@ export const CheckoutModal: React.FC = () => {
     if (!completedOrder) return;
 
     setGuestAccountError(null);
-    if (guestPassword.trim().length < 6) {
-      setGuestAccountError('Password must be at least 6 characters long.');
+    setGuestPasswordTouched(true);
+    const passErr = validatePassword(guestPassword, { required: true, isLogin: false });
+    if (passErr) {
+      setGuestPasswordError(passErr);
       return;
     }
 
@@ -125,11 +257,14 @@ export const CheckoutModal: React.FC = () => {
       setIsCreatingAccount(false);
 
       if (!res.success) {
-        setGuestAccountError(res.error || 'Could not create account.');
+        if (res.fieldErrors?.password) setGuestPasswordError(res.fieldErrors.password);
+        setGuestAccountError(res.fieldErrors?.email || res.error || 'Could not create account.');
       } else {
         setGuestAccountCreated(true);
         setShowCreateAccountForm(false);
         setGuestPassword('');
+        setGuestPasswordError(null);
+        setGuestPasswordTouched(false);
       }
     } catch (err: any) {
       setIsCreatingAccount(false);
@@ -141,6 +276,8 @@ export const CheckoutModal: React.FC = () => {
     setIsCheckoutOpen(false);
     setCompletedOrder(null);
     setFormError(null);
+    setFieldErrors({});
+    setTouched({});
     setIsProfileOpen(true);
   };
 
@@ -148,9 +285,13 @@ export const CheckoutModal: React.FC = () => {
     setIsCheckoutOpen(false);
     setCompletedOrder(null);
     setFormError(null);
+    setFieldErrors({});
+    setTouched({});
     setOrderedAsGuest(false);
     setShowCreateAccountForm(false);
     setGuestPassword('');
+    setGuestPasswordError(null);
+    setGuestPasswordTouched(false);
     setGuestAccountError(null);
     setGuestAccountCreated(false);
   };
@@ -265,7 +406,7 @@ export const CheckoutModal: React.FC = () => {
                           <ArrowRight className="w-4 h-4" />
                         </button>
                       ) : (
-                        <form onSubmit={handleCreateGuestAccount} className="space-y-3 pt-1 border-t border-[#D6A66A]/25">
+                        <form onSubmit={handleCreateGuestAccount} noValidate className="space-y-3 pt-1 border-t border-[#D6A66A]/25">
                           <div className="p-3 rounded-xl bg-[#180D09]/70 border border-[#D6A66A]/20 text-[11px] font-mono text-[#D9C5AE] space-y-1">
                             <div>
                               <span className="text-[#D9C5AE]/60">Name: </span>
@@ -282,18 +423,24 @@ export const CheckoutModal: React.FC = () => {
                           </div>
 
                           <div>
-                            <label className="block text-[11px] font-mono text-[#F5EFE6] mb-1">
+                            <label htmlFor="checkout-guest-password" className="block text-[11px] font-mono text-[#F5EFE6] mb-1">
                               Choose a Password (min. 6 characters) *
                             </label>
                             <div className="relative">
                               <input
+                                id="checkout-guest-password"
                                 type={showGuestPassword ? 'text' : 'password'}
-                                required
-                                minLength={6}
                                 placeholder="Enter password to activate account"
                                 value={guestPassword}
-                                onChange={(e) => setGuestPassword(e.target.value)}
-                                className="w-full text-xs pl-3.5 pr-10 py-2.5 bg-[#180D09]/90 border border-[#D6A66A]/40 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none focus:border-[#D6A66A]"
+                                onChange={(e) => handleGuestPasswordChange(e.target.value)}
+                                onBlur={handleGuestPasswordBlur}
+                                aria-invalid={Boolean(guestPasswordError)}
+                                aria-describedby={guestPasswordError ? 'checkout-guest-password-error' : undefined}
+                                className={`w-full text-xs pl-3.5 pr-10 py-2.5 bg-[#180D09]/90 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none transition-colors ${
+                                  guestPasswordError
+                                    ? 'border-rose-500/80 focus:border-rose-400'
+                                    : 'border-[#D6A66A]/40 focus:border-[#D6A66A]'
+                                }`}
                               />
                               <button
                                 type="button"
@@ -304,15 +451,22 @@ export const CheckoutModal: React.FC = () => {
                                 {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                               </button>
                             </div>
+                            {guestPasswordError && (
+                              <p id="checkout-guest-password-error" className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1.5">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                <span>{guestPasswordError}</span>
+                              </p>
+                            )}
                           </div>
 
-                          {guestAccountError && (
+                              {guestAccountError && (
                             <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-300 flex items-start justify-between gap-2">
                               <div className="flex items-start gap-2">
                                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                                 <span>{guestAccountError}</span>
                               </div>
-                              {guestAccountError.toLowerCase().includes('already exists') && (
+                              {(guestAccountError.toLowerCase().includes('already exists') ||
+                                guestAccountError.toLowerCase().includes('already registered')) && (
                                 <button
                                   type="button"
                                   onClick={handleOpenSignInModal}
@@ -365,7 +519,7 @@ export const CheckoutModal: React.FC = () => {
             </div>
           ) : (
             /* Checkout Form */
-            <form onSubmit={handlePlaceOrder} className="space-y-6">
+            <form onSubmit={handlePlaceOrder} noValidate className="space-y-6">
               {/* Pickup / Delivery Tab Selector */}
               <div className="space-y-2.5">
                 <label className="block text-[11px] uppercase tracking-wider text-[#D9C5AE] font-mono">
@@ -374,7 +528,14 @@ export const CheckoutModal: React.FC = () => {
                 <div className="grid grid-cols-2 gap-3 p-1 bg-[#180D09]/80 rounded-xl border border-[#D6A66A]/20">
                   <button
                     type="button"
-                    onClick={() => setDeliveryType('pickup')}
+                    onClick={() => {
+                      setDeliveryType('pickup');
+                      setFieldErrors((prev) => {
+                        const next = { ...prev };
+                        delete next.address;
+                        return next;
+                      });
+                    }}
                     className={`py-2.5 px-3 text-xs font-mono uppercase tracking-wider rounded-lg transition-all cursor-pointer whitespace-nowrap ${
                       effectiveDeliveryType === 'pickup'
                         ? 'bg-[#D6A66A] text-[#180D09] font-bold shadow-md'
@@ -439,75 +600,141 @@ export const CheckoutModal: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
+                    <label htmlFor="checkout-name" className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
                       Full Name *
                     </label>
                     <input
+                      id="checkout-name"
                       type="text"
-                      required
                       placeholder="e.g. Julian Vance"
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleCheckoutFieldChange('name', e.target.value)}
+                      onBlur={(e) => handleCheckoutFieldBlur('name', e.target.value)}
+                      aria-invalid={Boolean(fieldErrors.name)}
+                      aria-describedby={fieldErrors.name ? 'checkout-name-error' : undefined}
+                      className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none transition-colors ${
+                        fieldErrors.name
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
+                    {fieldErrors.name && (
+                      <p id="checkout-name-error" className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{fieldErrors.name}</span>
+                      </p>
+                    )}
                   </div>
 
                   <div>
-                    <label className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
+                    <label htmlFor="checkout-phone" className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
                       Phone Number *
                     </label>
                     <input
+                      id="checkout-phone"
                       type="tel"
-                      required
                       placeholder="+1 (503) 555-0192"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleCheckoutFieldChange('phone', e.target.value)}
+                      onBlur={(e) => handleCheckoutFieldBlur('phone', e.target.value)}
+                      aria-invalid={Boolean(fieldErrors.phone)}
+                      aria-describedby={fieldErrors.phone ? 'checkout-phone-error' : undefined}
+                      className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none transition-colors ${
+                        fieldErrors.phone
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
+                    {fieldErrors.phone && (
+                      <p id="checkout-phone-error" className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{fieldErrors.phone}</span>
+                      </p>
+                    )}
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
+                  <label htmlFor="checkout-email" className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
                     Email Address *
                   </label>
                   <input
+                    id="checkout-email"
                     type="email"
-                    required
                     placeholder="julian@example.com"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none focus:border-[#D6A66A]"
+                    onChange={(e) => handleCheckoutFieldChange('email', e.target.value)}
+                    onBlur={(e) => handleCheckoutFieldBlur('email', e.target.value)}
+                    aria-invalid={Boolean(fieldErrors.email)}
+                    aria-describedby={fieldErrors.email ? 'checkout-email-error' : undefined}
+                    className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none transition-colors ${
+                      fieldErrors.email
+                        ? 'border-rose-500/80 focus:border-rose-400'
+                        : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                    }`}
                   />
+                  {fieldErrors.email && (
+                    <p id="checkout-email-error" className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{fieldErrors.email}</span>
+                    </p>
+                  )}
                 </div>
 
                 {effectiveDeliveryType === 'delivery' && (
                   <div>
-                    <label className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
+                    <label htmlFor="checkout-address" className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
                       Delivery Address *
                     </label>
                     <input
+                      id="checkout-address"
                       type="text"
-                      required
                       placeholder="Street, Suite / Apt, Portland, OR"
                       value={address}
-                      onChange={(e) => setAddress(e.target.value)}
-                      className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none focus:border-[#D6A66A]"
+                      onChange={(e) => handleCheckoutFieldChange('address', e.target.value)}
+                      onBlur={(e) => handleCheckoutFieldBlur('address', e.target.value)}
+                      aria-invalid={Boolean(fieldErrors.address)}
+                      aria-describedby={fieldErrors.address ? 'checkout-address-error' : undefined}
+                      className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none transition-colors ${
+                        fieldErrors.address
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
                     />
+                    {fieldErrors.address && (
+                      <p id="checkout-address-error" className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{fieldErrors.address}</span>
+                      </p>
+                    )}
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
+                  <label htmlFor="checkout-notes" className="block text-[11px] text-[#D9C5AE]/80 font-mono mb-1">
                     Barista Instructions (Optional)
                   </label>
                   <input
+                    id="checkout-notes"
                     type="text"
                     placeholder="e.g. Please grind beans for V60 or leave at counter"
                     value={specialNotes}
-                    onChange={(e) => setSpecialNotes(e.target.value)}
-                    className="w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border border-[#D6A66A]/25 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none focus:border-[#D6A66A]"
+                    onChange={(e) => handleCheckoutFieldChange('specialNotes', e.target.value)}
+                    onBlur={(e) => handleCheckoutFieldBlur('specialNotes', e.target.value)}
+                    aria-invalid={Boolean(fieldErrors.specialNotes)}
+                    aria-describedby={fieldErrors.specialNotes ? 'checkout-notes-error' : undefined}
+                    className={`w-full text-xs px-3.5 py-2.5 bg-[#180D09]/80 border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/30 focus:outline-none transition-colors ${
+                      fieldErrors.specialNotes
+                        ? 'border-rose-500/80 focus:border-rose-400'
+                        : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                    }`}
                   />
+                  {fieldErrors.specialNotes && (
+                    <p id="checkout-notes-error" className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{fieldErrors.specialNotes}</span>
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -549,9 +776,10 @@ export const CheckoutModal: React.FC = () => {
               {/* Submit Button */}
               <button
                 type="submit"
-                className="w-full py-4 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                disabled={isPlacingOrder}
+                className="w-full py-4 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer active:scale-95 disabled:opacity-60"
               >
-                <span>Confirm &amp; Place Order · ${grandTotal.toFixed(2)}</span>
+                <span>{isPlacingOrder ? 'Validating Order...' : `Confirm & Place Order · $${grandTotal.toFixed(2)}`}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>
