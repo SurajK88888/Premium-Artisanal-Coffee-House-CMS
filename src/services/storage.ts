@@ -358,6 +358,33 @@ function emitChange() {
   }
 }
 
+export async function hashPassword(email: string, password: string): Promise<string> {
+  const normalized = `aroma-atelier:${email.trim().toLowerCase()}:${password.trim()}`;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const encoder = new TextEncoder();
+      const buffer = await crypto.subtle.digest('SHA-256', encoder.encode(normalized));
+      const hex = Array.from(new Uint8Array(buffer))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `sha256:${hex}`;
+    }
+  } catch {
+    // Fallback if Web Crypto is unavailable in an insecure context
+  }
+  return password.trim();
+}
+
+export async function verifyPassword(email: string, password: string, storedValue: string): Promise<boolean> {
+  const cleanPass = password.trim();
+  if (!storedValue) return false;
+  if (storedValue.startsWith('sha256:')) {
+    const computed = await hashPassword(email, cleanPass);
+    return computed === storedValue;
+  }
+  return storedValue === cleanPass;
+}
+
 export const StorageService = {
   // PRODUCTS
   getProducts(): Product[] {
@@ -462,9 +489,34 @@ export const StorageService = {
       order.orderStatus = status;
       localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
       emitChange();
-      return order;
+      return { ...order };
     }
     return null;
+  },
+
+  mergeOrdersFromRemote(remoteOrders: Order[]): Order[] {
+    const localOrders = this.getOrders();
+    const remoteMap = new Map(remoteOrders.map((o) => [o.id, o]));
+
+    // Start with all remote orders (authoritative status from Supabase)
+    const merged: Order[] = [...remoteOrders];
+
+    // Keep any local orders not yet present in remote (e.g. initial or offline pending sync)
+    for (const localOrd of localOrders) {
+      if (!remoteMap.has(localOrd.id)) {
+        merged.push(localOrd);
+      }
+    }
+
+    merged.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const prevJson = JSON.stringify(localOrders);
+    const nextJson = JSON.stringify(merged);
+    if (prevJson !== nextJson) {
+      localStorage.setItem(STORAGE_KEYS.ORDERS, nextJson);
+      emitChange();
+    }
+    return merged;
   },
 
   // WEBSITE CONTENT CMS
@@ -547,6 +599,7 @@ export const StorageService = {
     const newAccount: AdminAccount = {
       ...account,
       id: `admin-${Date.now()}`,
+      user_row: account.role || 'admin',
       createdAt: new Date().toISOString(),
     };
     accounts.push(newAccount);
@@ -554,6 +607,7 @@ export const StorageService = {
     emitChange();
     return newAccount;
   },
+
 
   deleteAdminAccount(id: string): boolean {
     const accounts = this.getAdminAccounts().filter((a) => a.id !== id);
@@ -651,6 +705,54 @@ export const StorageService = {
     }
   },
 
+  upsertCustomerAccount(account: CustomerAccount): CustomerUser {
+    const accounts = this.getCustomerAccounts();
+    const idx = accounts.findIndex((a) => a.email.toLowerCase() === account.email.toLowerCase());
+    if (idx > -1) {
+      accounts[idx] = { ...accounts[idx], ...account };
+    } else {
+      accounts.push(account);
+    }
+    localStorage.setItem(STORAGE_KEYS.CUSTOMER_ACCOUNTS, JSON.stringify(accounts));
+    emitChange();
+    return {
+      id: account.id,
+      email: account.email,
+      name: account.name,
+      phone: account.phone,
+      deliveryAddress: account.deliveryAddress,
+      preferredRoast: account.preferredRoast,
+      preferredMethod: account.preferredMethod,
+      loyaltyPoints: account.loyaltyPoints || 100,
+      memberTier: account.memberTier || 'Atelier Member',
+      createdAt: account.createdAt,
+    };
+  },
+
+
+  setCustomerSession(account: CustomerAccount): CustomerUser {
+    const user: CustomerUser = {
+      id: account.id,
+      email: account.email,
+      name: account.name,
+      role: 'customer',
+      user_row: 'customer',
+      phone: account.phone,
+      deliveryAddress: account.deliveryAddress,
+      preferredRoast: account.preferredRoast,
+      preferredMethod: account.preferredMethod,
+      loyaltyPoints: account.loyaltyPoints || 100,
+      memberTier: account.memberTier || 'Atelier Member',
+      createdAt: account.createdAt,
+    };
+
+    localStorage.setItem(STORAGE_KEYS.CUSTOMER_SESSION, JSON.stringify(user));
+    localStorage.setItem('aroma_customer_email_v1', user.email);
+    localStorage.setItem('aroma_customer_name_v1', user.name);
+    emitChange();
+    return user;
+  },
+
   loginCustomer(email: string, pass: string): { success: boolean; user?: CustomerUser; error?: string } {
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = pass.trim();
@@ -676,23 +778,7 @@ export const StorageService = {
       };
     }
 
-    const user: CustomerUser = {
-      id: match.id,
-      email: match.email,
-      name: match.name,
-      phone: match.phone,
-      deliveryAddress: match.deliveryAddress,
-      preferredRoast: match.preferredRoast,
-      preferredMethod: match.preferredMethod,
-      loyaltyPoints: match.loyaltyPoints || 100,
-      memberTier: match.memberTier || 'Atelier Member',
-      createdAt: match.createdAt,
-    };
-
-    localStorage.setItem(STORAGE_KEYS.CUSTOMER_SESSION, JSON.stringify(user));
-    localStorage.setItem('aroma_customer_email_v1', user.email);
-    localStorage.setItem('aroma_customer_name_v1', user.name);
-    emitChange();
+    const user = this.setCustomerSession(match);
     return { success: true, user };
   },
 
@@ -700,9 +786,10 @@ export const StorageService = {
     name: string;
     email: string;
     password: string;
+    passwordHash?: string;
     phone?: string;
     deliveryAddress?: string;
-  }): { success: boolean; user?: CustomerUser; error?: string } {
+  }): { success: boolean; user?: CustomerUser; passwordHash?: string; error?: string } {
     const cleanEmail = data.email.trim().toLowerCase();
     const cleanPass = data.password.trim();
     const cleanName = data.name.trim();
@@ -723,11 +810,15 @@ export const StorageService = {
       };
     }
 
+    const storedPassword = data.passwordHash || cleanPass;
+
     const newAccount: CustomerAccount = {
       id: `cust-${Date.now()}`,
       name: cleanName,
       email: cleanEmail,
-      password: cleanPass,
+      password: storedPassword,
+      role: 'customer',
+      user_row: 'customer',
       phone: data.phone?.trim() || '',
       deliveryAddress: data.deliveryAddress?.trim() || '',
       preferredRoast: 'Medium',
@@ -740,24 +831,8 @@ export const StorageService = {
     accounts.push(newAccount);
     localStorage.setItem(STORAGE_KEYS.CUSTOMER_ACCOUNTS, JSON.stringify(accounts));
 
-    const user: CustomerUser = {
-      id: newAccount.id,
-      email: newAccount.email,
-      name: newAccount.name,
-      phone: newAccount.phone,
-      deliveryAddress: newAccount.deliveryAddress,
-      preferredRoast: newAccount.preferredRoast,
-      preferredMethod: newAccount.preferredMethod,
-      loyaltyPoints: newAccount.loyaltyPoints,
-      memberTier: newAccount.memberTier,
-      createdAt: newAccount.createdAt,
-    };
-
-    localStorage.setItem(STORAGE_KEYS.CUSTOMER_SESSION, JSON.stringify(user));
-    localStorage.setItem('aroma_customer_email_v1', user.email);
-    localStorage.setItem('aroma_customer_name_v1', user.name);
-    emitChange();
-    return { success: true, user };
+    const user = this.setCustomerSession(newAccount);
+    return { success: true, user, passwordHash: storedPassword };
   },
 
   updateCustomerProfile(id: string, updates: Partial<CustomerUser>): CustomerUser | null {

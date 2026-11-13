@@ -1,7 +1,17 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { Product, Category, Order, WebsiteContent, Testimonial, CartItem, AdminUser, OrderStatus, CustomerUser } from '../types';
-import { StorageService } from '../services/storage';
-import { syncOrderToSupabase } from '../services/supabase';
+import { StorageService, hashPassword, verifyPassword } from '../services/storage';
+import {
+  syncOrderToSupabase,
+  fetchOrdersFromSupabase,
+  updateOrderStatusInSupabase,
+  subscribeToOrderUpdates,
+  isSupabaseConfigured,
+  syncCustomerToSupabase,
+  fetchCustomerFromSupabase,
+  syncAdminToSupabase,
+  fetchAdminFromSupabase,
+} from '../services/supabase';
 
 interface Toast {
   id: string;
@@ -37,18 +47,18 @@ interface AppContextType {
   customerName: string;
   setCustomerName: (name: string) => void;
   currentCustomer: CustomerUser | null;
-  loginCustomer: (email: string, pass: string) => { success: boolean; error?: string };
+  loginCustomer: (email: string, pass: string) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
   registerCustomer: (data: {
     name: string;
     email: string;
     password: string;
     phone?: string;
     deliveryAddress?: string;
-  }) => { success: boolean; error?: string };
+  }) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
   updateCustomerProfile: (updates: Partial<CustomerUser>) => void;
   logoutCustomer: () => void;
   currentUser: AdminUser | null;
-  loginAdmin: (email: string, pass: string) => { success: boolean; error?: string };
+  loginAdmin: (email: string, pass: string) => Promise<{ success: boolean; error?: string }> | { success: boolean; error?: string };
   logoutAdmin: () => void;
   toasts: Toast[];
   addToast: (message: string, type?: 'success' | 'info' | 'error') => void;
@@ -169,13 +179,43 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     // Listen to custom cross-tab / cross-component storage changes
     const handleStorageUpdate = () => refreshData();
+    const handleCrossTabStorage = (e: StorageEvent) => {
+      if (!e.key || e.key.startsWith('aroma_')) {
+        refreshData();
+      }
+    };
     window.addEventListener('aroma_storage_update', handleStorageUpdate);
+    window.addEventListener('storage', handleCrossTabStorage);
+
+    // Sync latest orders from Supabase on mount and subscribe to live order status changes
+    let unsubscribeRealtime = () => {};
+    if (isSupabaseConfigured()) {
+      fetchOrdersFromSupabase().catch((err) => {
+        console.warn('Initial Supabase orders sync skipped:', err);
+      });
+      unsubscribeRealtime = subscribeToOrderUpdates(() => {
+        fetchOrdersFromSupabase().catch((err) => {
+          console.warn('Realtime Supabase orders sync failed:', err);
+        });
+      });
+    }
 
     return () => {
       window.removeEventListener('hashchange', handleHash);
       window.removeEventListener('aroma_storage_update', handleStorageUpdate);
+      window.removeEventListener('storage', handleCrossTabStorage);
+      unsubscribeRealtime();
     };
   }, []);
+
+  // Re-sync orders from Supabase when entering Admin Console
+  useEffect(() => {
+    if (currentRoute === 'admin' && isSupabaseConfigured()) {
+      fetchOrdersFromSupabase().catch((err) => {
+        console.warn('Admin Supabase orders sync failed:', err);
+      });
+    }
+  }, [currentRoute]);
 
   // Save cart to local storage
   useEffect(() => {
@@ -251,7 +291,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cart.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
 
-  const loginAdmin = (email: string, pass: string) => {
+  const loginAdmin = async (email: string, pass: string): Promise<{ success: boolean; error?: string }> => {
     const res = StorageService.loginAdmin(email, pass);
     if (res.success && res.user) {
       setCurrentUser(res.user);
@@ -259,8 +299,38 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addToast('Welcome back, Atelier Manager', 'success');
       return { success: true };
     }
+
+    // Check Supabase admins table for remote administrators
+    try {
+      const remoteAdmin = await fetchAdminFromSupabase(email);
+      if (remoteAdmin && remoteAdmin.password === pass.trim()) {
+        StorageService.addAdminAccount({
+          email: remoteAdmin.email,
+          name: remoteAdmin.name,
+          role: remoteAdmin.role,
+          password: remoteAdmin.password,
+        });
+
+        const user: AdminUser = {
+          id: remoteAdmin.id,
+          email: remoteAdmin.email,
+          name: remoteAdmin.name,
+          role: remoteAdmin.role,
+          token: `jwt_sim_${Date.now()}`,
+        };
+        localStorage.setItem('aroma_admin_session_v1', JSON.stringify(user));
+        setCurrentUser(user);
+        navigate('admin');
+        addToast('Welcome back, Atelier Manager', 'success');
+        return { success: true };
+      }
+    } catch (e) {
+      console.warn('Supabase admin lookup check:', e);
+    }
+
     return { success: false, error: res.error || 'Login failed' };
   };
+
 
   const logoutAdmin = () => {
     StorageService.logoutAdmin();
@@ -269,30 +339,128 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addToast('Signed out of Admin Console', 'info');
   };
 
-  const loginCustomer = (email: string, pass: string) => {
-    const res = StorageService.loginCustomer(email, pass);
-    if (res.success && res.user) {
-      setCurrentCustomer(res.user);
-      setCustomerEmail(res.user.email);
-      setCustomerName(res.user.name);
-      addToast(`Welcome back, ${res.user.name}!`, 'success');
-      return { success: true };
+  const loginCustomer = async (email: string, pass: string): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPass = pass.trim();
+
+    if (!cleanEmail || !cleanPass) {
+      return { success: false, error: 'Please enter both your email address and password.' };
     }
-    return { success: false, error: res.error || 'Login failed' };
+
+    // 1. Verify against local customer accounts (supports both sha256: hashes and legacy plaintext)
+    const accounts = StorageService.getCustomerAccounts();
+    const localMatch = accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+
+    if (localMatch) {
+      const valid = await verifyPassword(cleanEmail, cleanPass, localMatch.password);
+      if (valid) {
+        const user = StorageService.setCustomerSession(localMatch);
+        setCurrentCustomer(user);
+        setCustomerEmail(user.email);
+        setCustomerName(user.name);
+        addToast(`Welcome back, ${user.name}!`, 'success');
+        return { success: true };
+      }
+      return { success: false, error: 'Incorrect password for this customer account. Please try again.' };
+    }
+
+    // 2. Check Supabase if account exists in database but not in local storage
+    try {
+      const remote = await fetchCustomerFromSupabase(cleanEmail);
+      if (remote) {
+        const validRemote = !remote.password || (await verifyPassword(cleanEmail, cleanPass, remote.password));
+        if (validRemote) {
+          const passwordToStore = remote.password || (await hashPassword(cleanEmail, cleanPass));
+          const localUser = StorageService.upsertCustomerAccount({
+            id: remote.id,
+            email: remote.email,
+            name: remote.name,
+            password: passwordToStore,
+            role: 'customer',
+            user_row: 'customer',
+            phone: remote.phone,
+            deliveryAddress: remote.deliveryAddress,
+            preferredRoast: remote.preferredRoast,
+            preferredMethod: remote.preferredMethod,
+            loyaltyPoints: remote.loyaltyPoints || 100,
+            memberTier: remote.memberTier || 'Atelier Member',
+            createdAt: remote.createdAt,
+          });
+          localStorage.setItem('aroma_customer_session_v1', JSON.stringify(localUser));
+          localStorage.setItem('aroma_customer_email_v1', localUser.email);
+          localStorage.setItem('aroma_customer_name_v1', localUser.name);
+          setCurrentCustomer(localUser);
+          setCustomerEmail(localUser.email);
+          setCustomerName(localUser.name);
+          addToast(`Welcome back, ${localUser.name}!`, 'success');
+          return { success: true };
+        }
+        return { success: false, error: 'Incorrect password for this customer account.' };
+      }
+    } catch (e) {
+      console.warn('Supabase customer login lookup failed:', e);
+    }
+
+    return {
+      success: false,
+      error: `No customer account found with "${email}". Please verify your email or create a new account.`,
+    };
   };
 
-  const registerCustomer = (data: {
+  const registerCustomer = async (data: {
     name: string;
     email: string;
     password: string;
     phone?: string;
     deliveryAddress?: string;
-  }) => {
-    const res = StorageService.registerCustomer(data);
+  }): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = data.email.trim().toLowerCase();
+    const cleanPass = data.password.trim();
+
+    if (!data.name.trim() || !cleanEmail || !cleanPass) {
+      return { success: false, error: 'Please fill in your name, email, and choose a password.' };
+    }
+    if (cleanPass.length < 6) {
+      return { success: false, error: 'Password must be at least 6 characters long.' };
+    }
+
+    // Check Supabase too so duplicate accounts across devices don't silently overwrite
+    if (isSupabaseConfigured()) {
+      try {
+        const existingRemote = await fetchCustomerFromSupabase(cleanEmail);
+        if (existingRemote) {
+          return {
+            success: false,
+            error: `An account for "${data.email}" already exists. Please sign in instead.`,
+          };
+        }
+      } catch {
+        // Proceed with local check if remote lookup fails
+      }
+    }
+
+    const passwordHash = await hashPassword(cleanEmail, cleanPass);
+    const res = StorageService.registerCustomer({
+      ...data,
+      passwordHash,
+    });
+
     if (res.success && res.user) {
       setCurrentCustomer(res.user);
       setCustomerEmail(res.user.email);
       setCustomerName(res.user.name);
+
+      // Persist account to Supabase `customers` and `profiles` tables
+      if (isSupabaseConfigured()) {
+        const synced = await syncCustomerToSupabase({
+          ...res.user,
+          password: passwordHash,
+        });
+        if (!synced) {
+          console.warn('Customer created locally, but Supabase sync did not complete.');
+        }
+      }
+
       addToast(`Welcome to Aroma House, ${res.user.name}! +100 Welcome Points awarded!`, 'success');
       return { success: true };
     }
@@ -306,9 +474,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setCurrentCustomer(updated);
       if (updated.email) setCustomerEmail(updated.email);
       if (updated.name) setCustomerName(updated.name);
+      syncCustomerToSupabase(updated).catch(console.warn);
       addToast('Profile preferences updated', 'success');
     }
   };
+
 
   const logoutCustomer = () => {
     StorageService.logoutCustomer();
@@ -350,21 +520,38 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     // Asynchronously sync to Supabase if configured
-    syncOrderToSupabase(newOrder).catch((err) => {
-      console.warn('Supabase sync skipped/deferred:', err);
-    });
+    syncOrderToSupabase(newOrder)
+      .then((ok) => {
+        if (!ok && isSupabaseConfigured()) {
+          console.warn(`Order #${newOrder.id} could not be synced to Supabase.`);
+        }
+      })
+      .catch((err) => {
+        console.warn('Supabase sync skipped/deferred:', err);
+      });
 
     clearCart();
-    setIsCheckoutOpen(false);
     refreshData();
     addToast(`Order #${newOrder.id} placed successfully! We are crafting your brew.`, 'success');
     return newOrder;
   };
 
   const updateOrderStatus = (orderId: string, status: OrderStatus) => {
-    StorageService.updateOrderStatus(orderId, status);
+    const updatedOrder = StorageService.updateOrderStatus(orderId, status);
     refreshData();
     addToast(`Order #${orderId} marked as ${status}`, 'info');
+
+    if (isSupabaseConfigured()) {
+      updateOrderStatusInSupabase(orderId, status, updatedOrder || undefined)
+        .then((res) => {
+          if (!res.success && res.error) {
+            addToast(`Supabase order sync warning: ${res.error}`, 'error');
+          }
+        })
+        .catch((err) => {
+          console.warn('Supabase status sync failed:', err);
+        });
+    }
   };
 
   const saveProduct = (prod: Product) => {

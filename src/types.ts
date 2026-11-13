@@ -99,6 +99,7 @@ export interface AdminUser {
   email: string;
   name: string;
   role: 'admin' | 'barista';
+  user_row?: string;
   token: string;
 }
 
@@ -108,6 +109,7 @@ export interface AdminAccount {
   name: string;
   password: string;
   role: 'admin' | 'barista';
+  user_row?: string;
   createdAt: string;
 }
 
@@ -115,6 +117,8 @@ export interface CustomerUser {
   id: string;
   email: string;
   name: string;
+  role?: 'customer';
+  user_row?: string;
   phone?: string;
   deliveryAddress?: string;
   preferredRoast?: string;
@@ -129,6 +133,8 @@ export interface CustomerAccount {
   email: string;
   name: string;
   password: string;
+  role?: 'customer';
+  user_row?: string;
   phone?: string;
   deliveryAddress?: string;
   preferredRoast?: string;
@@ -137,4 +143,6 @@ export interface CustomerAccount {
   memberTier: 'Atelier Member' | 'Coffee Connoisseur' | 'Master Patron';
   createdAt: string;
 }
+
+
 

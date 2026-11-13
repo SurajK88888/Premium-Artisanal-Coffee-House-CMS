@@ -24,6 +24,8 @@ import {
   Gift,
   ArrowRight,
   ShieldCheck,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
@@ -74,6 +76,13 @@ export const CustomerProfileModal: React.FC = () => {
   const [preferredRoast, setPreferredRoast] = useState<string>('Medium');
   const [preferredMethod, setPreferredMethod] = useState<string>('Pour-Over');
 
+  // Guest-to-Member account conversion inside Guest Lookup
+  const [showGuestConvertForm, setShowGuestConvertForm] = useState(false);
+  const [guestConvertPassword, setGuestConvertPassword] = useState('');
+  const [showGuestConvertPassword, setShowGuestConvertPassword] = useState(false);
+  const [guestConvertError, setGuestConvertError] = useState<string | null>(null);
+  const [isConvertingGuest, setIsConvertingGuest] = useState(false);
+
   // Sync profile data when customer changes
   useEffect(() => {
     if (currentCustomer) {
@@ -90,73 +99,99 @@ export const CustomerProfileModal: React.FC = () => {
   }, [currentCustomer, customerName, customerEmail]);
 
   // Load orders from Supabase / Storage
-  const loadOrders = useCallback(async (emailToSearch: string) => {
-    setIsLoading(true);
+  const loadOrders = useCallback(async (emailToSearch: string, silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const res = await fetchCustomerOrders(emailToSearch);
       setCustomerOrders(res.orders);
       setIsUsingSupabase(res.isUsingSupabase);
-      if (res.orders.length > 0 && !expandedOrderId) {
-        setExpandedOrderId(res.orders[0].id);
+      if (res.orders.length > 0) {
+        setExpandedOrderId((prev) => prev || res.orders[0].id);
       }
     } catch (e) {
       console.error('Failed to fetch orders', e);
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
-  }, [expandedOrderId]);
+  }, []);
 
   useEffect(() => {
     if (isProfileOpen) {
-      const targetEmail = currentCustomer?.email || emailInput || 'claire.b@example.com';
+      const targetEmail = currentCustomer?.email || emailInput || customerEmail || 'claire.b@example.com';
       loadOrders(targetEmail);
     }
   }, [isProfileOpen, currentCustomer, loadOrders, globalOrders]);
 
+  // Live poll while order history is open so Admin status updates appear automatically
+  useEffect(() => {
+    if (!isProfileOpen || activeTab !== 'history') return;
+    if (!currentCustomer && authMode !== 'guest') return;
+
+    const targetEmail = currentCustomer?.email || emailInput || customerEmail;
+    if (!targetEmail) return;
+
+    const intervalId = window.setInterval(() => {
+      loadOrders(targetEmail, true);
+    }, 5000);
+
+    return () => window.clearInterval(intervalId);
+  }, [isProfileOpen, activeTab, currentCustomer, authMode, emailInput, customerEmail, loadOrders]);
+
   if (!isProfileOpen) return null;
 
   // Handle Login
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     setIsSubmittingAuth(true);
 
-    const res = loginCustomer(authEmail, authPassword);
-    setIsSubmittingAuth(false);
-    if (!res.success) {
-      setAuthError(res.error || 'Authentication failed');
-    } else {
-      setAuthEmail('');
-      setAuthPassword('');
-      setActiveTab('history');
+    try {
+      const res = await loginCustomer(authEmail, authPassword);
+      setIsSubmittingAuth(false);
+      if (!res.success) {
+        setAuthError(res.error || 'Authentication failed');
+      } else {
+        setAuthEmail('');
+        setAuthPassword('');
+        setActiveTab('history');
+      }
+    } catch (err: any) {
+      setIsSubmittingAuth(false);
+      setAuthError(err?.message || 'Login failed');
     }
   };
 
   // Handle Register
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
     setIsSubmittingAuth(true);
 
-    const res = registerCustomer({
-      name: authName,
-      email: authEmail,
-      password: authPassword,
-      phone: authPhone,
-      deliveryAddress: authAddress,
-    });
-    setIsSubmittingAuth(false);
-    if (!res.success) {
-      setAuthError(res.error || 'Registration failed');
-    } else {
-      setAuthEmail('');
-      setAuthPassword('');
-      setAuthName('');
-      setAuthPhone('');
-      setAuthAddress('');
-      setActiveTab('rewards');
+    try {
+      const res = await registerCustomer({
+        name: authName,
+        email: authEmail,
+        password: authPassword,
+        phone: authPhone,
+        deliveryAddress: authAddress,
+      });
+      setIsSubmittingAuth(false);
+      if (!res.success) {
+        setAuthError(res.error || 'Registration failed');
+      } else {
+        setAuthEmail('');
+        setAuthPassword('');
+        setAuthName('');
+        setAuthPhone('');
+        setAuthAddress('');
+        setActiveTab('rewards');
+      }
+    } catch (err: any) {
+      setIsSubmittingAuth(false);
+      setAuthError(err?.message || 'Registration failed');
     }
   };
+
 
   // Quick autofill sample customer
   const fillSampleCustomer = () => {
@@ -195,6 +230,37 @@ export const CustomerProfileModal: React.FC = () => {
     });
     setIsProfileOpen(false);
     addToast(`Reordered ${order.items.length} items from Order #${order.id}`, 'success');
+  };
+
+  const handleConvertGuestOrderToAccount = async (e: React.FormEvent, sourceOrder: Order) => {
+    e.preventDefault();
+    setGuestConvertError(null);
+    if (guestConvertPassword.trim().length < 6) {
+      setGuestConvertError('Password must be at least 6 characters long.');
+      return;
+    }
+
+    setIsConvertingGuest(true);
+    try {
+      const res = await registerCustomer({
+        name: sourceOrder.customerName,
+        email: sourceOrder.customerEmail,
+        password: guestConvertPassword.trim(),
+        phone: sourceOrder.customerPhone,
+        deliveryAddress: sourceOrder.deliveryAddress,
+      });
+      setIsConvertingGuest(false);
+      if (!res.success) {
+        setGuestConvertError(res.error || 'Could not create member account.');
+      } else {
+        setShowGuestConvertForm(false);
+        setGuestConvertPassword('');
+        setActiveTab('history');
+      }
+    } catch (err: any) {
+      setIsConvertingGuest(false);
+      setGuestConvertError(err?.message || 'Registration failed. Please try again.');
+    }
   };
 
   const filteredOrders = customerOrders.filter((order) => {
@@ -659,6 +725,119 @@ export const CustomerProfileModal: React.FC = () => {
                       </button>
                     </div>
                   </form>
+
+                  {/* Highlighted Guest-to-Member Conversion Banner when viewing guest orders */}
+                  {!currentCustomer && customerOrders.length > 0 && (
+                    <div className="p-5 rounded-2xl bg-[#D6A66A]/15 border-2 border-[#D6A66A] shadow-[0_0_25px_rgba(214,166,106,0.18)] space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 text-[#D6A66A] font-semibold text-sm">
+                            <UserPlus className="w-4 h-4 shrink-0" />
+                            <span>Save Your Order Details as a Permanent Member Account</span>
+                          </div>
+                          <p className="text-xs text-[#F5EFE6]/85 font-light">
+                            Join using <span className="font-mono text-[#D6A66A]">{customerOrders[0].customerEmail}</span> to unlock Eco Delivery, earn +100 Welcome Beans, and keep your order history synced.
+                          </p>
+                        </div>
+
+                        {!showGuestConvertForm && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowGuestConvertForm(true);
+                              setGuestConvertError(null);
+                            }}
+                            className="px-4 py-2.5 text-xs uppercase tracking-wider font-bold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ring-2 ring-[#D6A66A]/40"
+                          >
+                            <UserPlus className="w-4 h-4" />
+                            <span>Create Account With Order Details</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {showGuestConvertForm && (
+                        <form
+                          onSubmit={(e) => handleConvertGuestOrderToAccount(e, customerOrders[0])}
+                          className="pt-3 border-t border-[#D6A66A]/25 space-y-3"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-2.5 rounded-xl bg-[#180D09]/70 border border-[#D6A66A]/20 text-[11px] font-mono text-[#D9C5AE]">
+                            <div className="truncate">
+                              <span className="text-[#D9C5AE]/60">Name: </span>
+                              <span className="text-[#F5EFE6]">{customerOrders[0].customerName}</span>
+                            </div>
+                            <div className="truncate">
+                              <span className="text-[#D9C5AE]/60">Email: </span>
+                              <span className="text-[#F5EFE6]">{customerOrders[0].customerEmail}</span>
+                            </div>
+                            <div className="truncate">
+                              <span className="text-[#D9C5AE]/60">Phone: </span>
+                              <span className="text-[#F5EFE6]">{customerOrders[0].customerPhone}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <div className="relative flex-1">
+                              <input
+                                type={showGuestConvertPassword ? 'text' : 'password'}
+                                required
+                                minLength={6}
+                                placeholder="Choose password (min. 6 characters)"
+                                value={guestConvertPassword}
+                                onChange={(e) => setGuestConvertPassword(e.target.value)}
+                                className="w-full text-xs pl-3.5 pr-10 py-2.5 bg-[#180D09]/90 border border-[#D6A66A]/40 rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none focus:border-[#D6A66A]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowGuestConvertPassword(!showGuestConvertPassword)}
+                                aria-label={showGuestConvertPassword ? 'Hide password' : 'Show password'}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#D9C5AE]/70 hover:text-[#D6A66A] cursor-pointer"
+                              >
+                                {showGuestConvertPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={isConvertingGuest}
+                              className="px-5 py-2.5 text-xs uppercase tracking-wider font-bold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all shadow-md cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            >
+                              {isConvertingGuest ? 'Creating...' : 'Complete Account Setup'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowGuestConvertForm(false);
+                                setGuestConvertError(null);
+                              }}
+                              className="px-3.5 py-2.5 text-xs text-[#D9C5AE] hover:text-[#F5EFE6] bg-[#180D09]/70 rounded-xl border border-[#D6A66A]/20 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+
+                          {guestConvertError && (
+                            <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-300 flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <AlertCircle className="w-4 h-4 shrink-0" />
+                                <span>{guestConvertError}</span>
+                              </div>
+                              {guestConvertError.toLowerCase().includes('already exists') && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAuthEmail(customerOrders[0].customerEmail);
+                                    setAuthMode('signin');
+                                  }}
+                                  className="text-[11px] font-mono underline text-[#D6A66A] hover:text-[#F5EFE6] whitespace-nowrap cursor-pointer"
+                                >
+                                  Sign In
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </form>
+                      )}
+                    </div>
+                  )}
 
                   {/* Orders List */}
                   {isLoading ? (

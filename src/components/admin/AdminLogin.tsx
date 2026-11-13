@@ -8,14 +8,24 @@ export const AdminLogin: React.FC = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [isLoading, setIsLoading] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const res = loginAdmin(email, password);
-    if (!res.success) {
-      setError(res.error || 'Authentication failed');
+    setIsLoading(true);
+    try {
+      const res = await loginAdmin(email, password);
+      setIsLoading(false);
+      if (!res.success) {
+        setError(res.error || 'Authentication failed');
+      }
+    } catch (err: any) {
+      setIsLoading(false);
+      setError(err?.message || 'Authentication error');
     }
   };
+
 
   return (
     <div className="min-h-screen flex items-center justify-center p-5 bg-[#180D09] relative overflow-hidden">

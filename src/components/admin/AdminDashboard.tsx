@@ -25,7 +25,14 @@ import {
 import { useApp } from '../../context/AppContext';
 import { Product, Category, Order, OrderStatus, WebsiteContent } from '../../types';
 import { StorageService } from '../../services/storage';
-import { getSupabaseConfig, saveSupabaseConfig, isSupabaseConfigured } from '../../services/supabase';
+import {
+  getSupabaseConfig,
+  saveSupabaseConfig,
+  isSupabaseConfigured,
+  testSupabaseConnection,
+  syncCatalogToSupabase,
+  syncAdminToSupabase,
+} from '../../services/supabase';
 
 export const AdminDashboard: React.FC = () => {
   const {
@@ -84,19 +91,22 @@ export const AdminDashboard: React.FC = () => {
   const handleAddAdmin = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAdminEmail.trim() || !newAdminPass.trim()) return;
-    StorageService.addAdminAccount({
+    const created = StorageService.addAdminAccount({
       email: newAdminEmail.trim().toLowerCase(),
       name: newAdminName.trim() || 'Café Team Member',
       role: newAdminRole,
       password: newAdminPass.trim(),
     });
     setAdminAccounts(StorageService.getAdminAccounts());
+    // Asynchronously push to Supabase admins table
+    syncAdminToSupabase(created).catch(console.warn);
     setNewAdminEmail('');
     setNewAdminName('');
     setNewAdminPass('');
     setIsAddingAdmin(false);
     addToast(`Added authorized ${newAdminRole}: ${newAdminEmail}`, 'success');
   };
+
 
   const handleDeleteAdmin = (id: string, email: string) => {
     if (adminAccounts.length <= 1) {
@@ -110,10 +120,54 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  const [testResult, setTestResult] = useState<{
+    tested: boolean;
+    loading: boolean;
+    connected: boolean;
+    message: string;
+    tablesFound?: boolean;
+  } | null>(null);
+
   const handleSaveSupabaseConfig = (e: React.FormEvent) => {
     e.preventDefault();
     saveSupabaseConfig({ url: supabaseUrl.trim(), anonKey: supabaseAnonKey.trim() });
     addToast('Supabase configuration updated', 'success');
+  };
+
+  const handleTestConnection = async () => {
+    setTestResult({ tested: false, loading: true, connected: false, message: 'Testing Supabase connection...' });
+    const res = await testSupabaseConnection(supabaseUrl, supabaseAnonKey);
+    setTestResult({
+      tested: true,
+      loading: false,
+      connected: res.connected,
+      message: res.message,
+      tablesFound: res.tablesFound,
+    });
+  };
+
+  const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<{ success: boolean; message: string } | null>(null);
+
+  const handleSyncCatalog = async () => {
+    setIsSyncingCatalog(true);
+    setSyncStatus(null);
+    const result = await syncCatalogToSupabase();
+    setIsSyncingCatalog(false);
+    if (result.success) {
+      setSyncStatus({
+        success: true,
+        message: `Successfully populated Supabase with ${result.categoriesCount} categories, ${result.productsCount} products, ${result.customersCount} customer accounts, and ${result.adminsCount} admin accounts!`,
+      });
+      addToast(`Synced ${result.productsCount} products, ${result.customersCount} customers, and ${result.adminsCount} admins to Supabase!`, 'success');
+
+    } else {
+      setSyncStatus({
+        success: false,
+        message: result.error || 'Failed to sync catalog. Ensure tables and RLS are created via src/supabase_schema.sql',
+      });
+      addToast(result.error ? 'Catalog sync error' : 'Failed to sync catalog to Supabase', 'error');
+    }
   };
 
   // Derived KPI Stats
@@ -927,19 +981,130 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
+              {/* Real-time Connection Diagnostic Banner */}
+              {testResult && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                    testResult.loading
+                      ? 'bg-[#38251D]/60 border-[#D6A66A]/30 text-[#D9C5AE]'
+                      : testResult.connected && testResult.tablesFound
+                      ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-300'
+                      : testResult.connected && !testResult.tablesFound
+                      ? 'bg-amber-950/70 border-amber-500/50 text-amber-300'
+                      : 'bg-rose-950/70 border-rose-500/50 text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Database className={`w-4 h-4 shrink-0 ${testResult.loading ? 'animate-spin text-[#D6A66A]' : ''}`} />
+                    <span>{testResult.message}</span>
+                  </div>
+                  {testResult.connected && testResult.tablesFound && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 uppercase shrink-0">
+                      Live & Verified
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Sync Status Banner */}
+              {syncStatus && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                    syncStatus.success
+                      ? 'bg-emerald-950/70 border-emerald-500/50 text-emerald-300'
+                      : 'bg-rose-950/70 border-rose-500/50 text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Database className="w-4 h-4 shrink-0 text-[#D6A66A]" />
+                    <span>{syncStatus.message}</span>
+                  </div>
+                  {syncStatus.success && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 uppercase shrink-0">
+                      Catalog Synced
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#D6A66A]/10 text-xs">
                 <span className="text-[#D9C5AE]/60 text-[11px]">
-                  Schema ready: See <code className="text-[#D6A66A]">src/supabase_schema.sql</code> for instant copy-paste into Supabase SQL editor.
+                  Schema ready: See <code className="text-[#D6A66A]">src/supabase_schema.sql</code> for copy-paste into Supabase SQL editor.
                 </span>
 
-                <button
-                  type="submit"
-                  className="px-5 py-2 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl flex items-center gap-1.5 self-end sm:self-auto cursor-pointer"
-                >
-                  <span>Save Supabase Keys</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={handleTestConnection}
+                    className="px-3.5 py-2 text-xs font-semibold uppercase tracking-wider text-[#D6A66A] hover:text-[#F5EFE6] bg-[#38251D]/60 hover:bg-[#38251D] border border-[#D6A66A]/30 rounded-xl transition-all cursor-pointer"
+                  >
+                    Test Connection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSyncCatalog}
+                    disabled={isSyncingCatalog}
+                    className="px-3.5 py-2 text-xs font-semibold uppercase tracking-wider text-[#D6A66A] hover:text-[#F5EFE6] bg-[#38251D]/60 hover:bg-[#38251D] border border-[#D6A66A]/30 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin text-[#D6A66A]' : ''}`} />
+                    <span>{isSyncingCatalog ? 'Syncing...' : 'Sync Catalog to Supabase'}</span>
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl flex items-center gap-1.5 cursor-pointer shadow-md"
+                  >
+                    <span>Save Keys</span>
+                  </button>
+                </div>
               </div>
             </form>
+
+            {/* Quick Database Seeder & Instructions Panel */}
+            <div className="glass-panel p-6 rounded-2xl border border-[#D6A66A]/20 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Database className="w-4 h-4 text-[#D6A66A]" />
+                    <h3 className="font-serif text-base text-[#F5EFE6]">Sync Schema & Dynamic Catalog to Supabase</h3>
+                  </div>
+                  <p className="text-xs text-[#D9C5AE]/80 font-light">
+                    Run the schema script in Supabase SQL Editor first, then sync your dynamic catalog and accounts:
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSyncCatalog}
+                  disabled={isSyncingCatalog}
+                  className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl flex items-center gap-2 cursor-pointer shadow-md self-start sm:self-auto shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingCatalog ? 'Syncing...' : '1-Click Sync Catalog Now'}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 text-xs">
+                <div className="p-3.5 rounded-xl bg-[#24150F]/70 border border-[#D6A66A]/15 space-y-2">
+                  <div className="font-semibold text-[#F5EFE6] flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-[#D6A66A]/20 text-[#D6A66A] inline-flex items-center justify-center text-[10px] font-mono">1</span>
+                    <span>SQL Editor Script (Schema & RLS Setup)</span>
+                  </div>
+                  <p className="text-[11px] text-[#D9C5AE]/70 leading-relaxed font-light">
+                    Open your Supabase Dashboard &rarr; <strong>SQL Editor</strong> &rarr; Run <code className="text-[#D6A66A]">src/supabase_schema.sql</code>. It creates/migrates all tables (<code className="text-[#D6A66A]">admins</code>, <code className="text-[#D6A66A]">customers</code>, <code className="text-[#D6A66A]">profiles</code> with <code className="text-[#D6A66A]">user_row</code>) and RLS policies without hardcoded data.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#24150F]/70 border border-[#D6A66A]/15 space-y-2">
+                  <div className="font-semibold text-[#F5EFE6] flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-[#D6A66A]/20 text-[#D6A66A] inline-flex items-center justify-center text-[10px] font-mono">2</span>
+                    <span>Dynamic API Sync (Immediate)</span>
+                  </div>
+                  <p className="text-[11px] text-[#D9C5AE]/70 leading-relaxed font-light">
+                    Click <strong>1-Click Sync Catalog Now</strong> above to dynamically push your current products, categories, registered customers, and admin accounts into Supabase.
+                  </p>
+                </div>
+              </div>
+            </div>
+
 
             {/* Authorized Admin Accounts Manager */}
             <div className="glass-panel p-6 rounded-2xl border border-[#D6A66A]/20 space-y-4">
