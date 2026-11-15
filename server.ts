@@ -3,7 +3,6 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import nodemailer from 'nodemailer';
 import {
   validateRegisterPayload,
   validateLoginPayload,
@@ -12,8 +11,13 @@ import {
   normalizeEmail,
   validateEmail,
 } from './src/utils/validation.ts';
-import { buildOrderConfirmationEmail } from './src/services/orderEmailTemplate.ts';
-import type { EmailDeliveryMode, EmailDeliveryStatus, EmailTriggerSource, Order, WebsiteContent } from './src/types.ts';
+import {
+  getNotificationServiceStatus,
+  checkResendServerHealth,
+  dispatchOrderConfirmationNotification,
+  dispatchHelloWorldAdminEmail,
+} from './src/services/resendMailer.ts';
+import type { EmailTriggerSource, Order, WebsiteContent } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -229,13 +233,40 @@ async function startServer() {
     });
   });
 
-  // 6. Automated Order Confirmation Email Notification Service
+  // 6. Read-Only Email Service Readiness Status & Live Resend Health Probe (Never exposes API secrets)
+  app.get('/api/notifications/status', (req: Request, res: Response) => {
+    const contactEmail =
+      typeof req.query.contactEmail === 'string' ? req.query.contactEmail : undefined;
+    const status = getNotificationServiceStatus(contactEmail);
+    res.status(200).json({
+      success: true,
+      ...status,
+    });
+  });
+
+  app.get('/api/health/resend', async (req: Request, res: Response) => {
+    const contactEmail =
+      typeof req.query.contactEmail === 'string' ? req.query.contactEmail : undefined;
+    const report = await checkResendServerHealth(contactEmail);
+    res.status(200).json({
+      success: true,
+      ...report,
+    });
+  });
+
+  // 7. Automated Order Confirmation Email Notification Service (Resend SDK + Idempotency + Retries)
   app.post('/api/notifications/order-confirmed', async (req: Request, res: Response) => {
     const body = req.body || {};
     const order = body.order as Order | undefined;
     const storeContent = (body.storeContent || {}) as Partial<WebsiteContent>;
     const triggerSource: EmailTriggerSource =
-      body.triggerSource === 'manual-resend' ? 'manual-resend' : 'auto-confirm';
+      body.triggerSource === 'manual-resend'
+        ? 'manual-resend'
+        : body.triggerSource === 'test-dispatch'
+        ? 'test-dispatch'
+        : 'auto-confirm';
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : undefined;
 
     if (!order || typeof order !== 'object' || !order.id) {
       res.status(400).json({
@@ -257,108 +288,128 @@ async function startServer() {
       return;
     }
 
-    const summary = buildOrderConfirmationEmail(
-      {
-        ...order,
-        customerEmail: recipientEmail,
-      },
-      storeContent
-    );
+    const log = await dispatchOrderConfirmationNotification({
+      order,
+      recipientEmail,
+      storeContent,
+      triggerSource,
+      idempotencyKey,
+    });
 
-    const fromAddress =
-      process.env.EMAIL_FROM?.trim() ||
-      `Aroma House Roasters <${storeContent.contactEmail?.trim() || 'concierge@aromahouse.com'}>`;
-    const sentAt = new Date().toISOString();
+    res.status(log.status === 'failed' ? 502 : 200).json({
+      success: log.status !== 'failed',
+      error: log.errorMessage,
+      log,
+    });
+  });
 
-    const resendKey = process.env.RESEND_API_KEY?.trim();
-    const smtpHost = process.env.SMTP_HOST?.trim();
-    const smtpUser = process.env.SMTP_USER?.trim();
-    const smtpPass = process.env.SMTP_PASS?.trim();
-    const smtpPort = Number(process.env.SMTP_PORT) || 587;
-    const smtpSecure = process.env.SMTP_SECURE === 'true' || smtpPort === 465;
-
-    let deliveryMode: EmailDeliveryMode = 'preview';
-    let status: EmailDeliveryStatus = 'preview';
-    let providerMessageId: string | undefined;
-    let errorMessage: string | undefined;
-
-    if (resendKey) {
-      deliveryMode = 'resend';
-      try {
-        const resendRes = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: fromAddress,
-            to: [recipientEmail],
-            subject: summary.subject,
-            html: summary.htmlBody,
-            text: summary.textBody,
-          }),
-        });
-        const resendData = (await resendRes.json().catch(() => ({}))) as { id?: string; message?: string };
-        if (!resendRes.ok) {
-          throw new Error(resendData.message || `Resend returned HTTP ${resendRes.status}`);
-        }
-        status = 'sent';
-        providerMessageId = resendData.id;
-      } catch (err: any) {
-        status = 'failed';
-        errorMessage = err?.message || 'Resend delivery failed.';
-      }
-    } else if (smtpHost && smtpUser && smtpPass) {
-      deliveryMode = 'smtp';
-      try {
-        const transporter = nodemailer.createTransport({
-          host: smtpHost,
-          port: smtpPort,
-          secure: smtpSecure,
-          auth: {
-            user: smtpUser,
-            pass: smtpPass,
-          },
-        });
-        const info = await transporter.sendMail({
-          from: fromAddress,
-          to: recipientEmail,
-          subject: summary.subject,
-          html: summary.htmlBody,
-          text: summary.textBody,
-        });
-        status = 'sent';
-        providerMessageId = info.messageId;
-      } catch (err: any) {
-        status = 'failed';
-        errorMessage = err?.message || 'SMTP mail transport failed.';
-      }
+  // 8. Admin Test Confirmation Email Dispatch Endpoint
+  app.post('/api/notifications/test', async (req: Request, res: Response) => {
+    const body = req.body || {};
+    const recipientEmail = normalizeEmail(body.recipientEmail || '');
+    const emailError = validateEmail(recipientEmail, true);
+    if (emailError) {
+      res.status(400).json({
+        success: false,
+        status: 'failed',
+        error: emailError,
+      });
+      return;
     }
 
-    const log = {
-      id: `mail-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      orderId: order.id,
-      recipientEmail,
-      recipientName: order.customerName || 'Valued Guest',
-      subject: summary.subject,
-      deliveryMode,
-      status,
-      triggerSource,
-      providerMessageId,
-      errorMessage,
-      subtotal: summary.subtotal,
-      taxAmount: summary.taxAmount,
-      grandTotal: summary.grandTotal,
-      itemCount: summary.itemCount,
-      htmlBody: summary.htmlBody,
-      textBody: summary.textBody,
-      sentAt,
+    const storeContent = (body.storeContent || {}) as Partial<WebsiteContent>;
+    const testOrderId = `TEST-${Date.now().toString().slice(-5)}`;
+    const sampleOrder: Order = {
+      id: testOrderId,
+      customerRole: 'Member',
+      isGuest: false,
+      customerName: typeof body.recipientName === 'string' && body.recipientName.trim()
+        ? body.recipientName.trim()
+        : 'Atelier Admin Test',
+      customerEmail: recipientEmail,
+      customerPhone: storeContent.contactPhone || '+1 (555) 234-8910',
+      deliveryType: 'pickup',
+      orderStatus: 'confirmed',
+      specialNotes: 'Production Resend verification test order.',
+      createdAt: new Date().toISOString(),
+      totalAmount: 11.25,
+      items: [
+        {
+          quantity: 1,
+          size: 'Grande (12oz)',
+          temperature: 'Hot',
+          product: {
+            id: 'test-prod-1',
+            name: 'Single Origin Espresso',
+            slug: 'single-origin-espresso',
+            description: 'Test verification roast',
+            category: 'hot-coffee',
+            price: 4.75,
+            imageUrl: '',
+            isAvailable: true,
+            displayOrder: 1,
+          },
+        },
+        {
+          quantity: 1,
+          size: 'Atelier (16oz)',
+          temperature: 'Iced',
+          product: {
+            id: 'test-prod-2',
+            name: 'Ethiopian Honey Pour-Over',
+            slug: 'ethiopian-honey-pour-over',
+            description: 'Test verification roast',
+            category: 'signature',
+            price: 6.5,
+            imageUrl: '',
+            isAvailable: true,
+            displayOrder: 2,
+          },
+        },
+      ],
     };
 
-    res.status(status === 'failed' ? 502 : 200).json({
-      success: status !== 'failed',
-      error: errorMessage,
+    const log = await dispatchOrderConfirmationNotification({
+      order: sampleOrder,
+      recipientEmail,
+      storeContent,
+      triggerSource: 'test-dispatch',
+      idempotencyKey: `test-dispatch/${testOrderId}`,
+    });
+
+    res.status(log.status === 'failed' ? 502 : 200).json({
+      success: log.status !== 'failed',
+      error: log.errorMessage,
+      log,
+    });
+  });
+
+  // 9. Admin Quick 'Hello World' Resend Verification Email Endpoint
+  app.post('/api/notifications/hello-world', async (req: Request, res: Response) => {
+    const body = req.body || {};
+    const recipientEmail = normalizeEmail(body.recipientEmail || '');
+    const emailError = validateEmail(recipientEmail, true);
+    if (emailError) {
+      res.status(400).json({
+        success: false,
+        status: 'failed',
+        error: emailError,
+      });
+      return;
+    }
+
+    const adminName = typeof body.adminName === 'string' ? body.adminName.trim() : undefined;
+    const storeContent = (body.storeContent || {}) as Partial<WebsiteContent>;
+
+    const log = await dispatchHelloWorldAdminEmail({
+      recipientEmail,
+      adminName,
+      storeContent,
+    });
+
+    res.status(log.status === 'failed' ? 502 : 200).json({
+      success: log.status !== 'failed',
+      error: log.errorMessage,
       log,
     });
   });

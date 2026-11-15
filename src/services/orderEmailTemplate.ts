@@ -1,10 +1,12 @@
 import type { Order, WebsiteContent } from '../types.ts';
+import { computeTaxBreakdown, formatTaxRateLabel, resolveOrderTaxRate } from '../utils/tax.ts';
 
 export interface OrderEmailSummary {
   subject: string;
   htmlBody: string;
   textBody: string;
   subtotal: number;
+  taxRatePercent: number;
   taxAmount: number;
   grandTotal: number;
   itemCount: number;
@@ -20,7 +22,10 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
-export function computeOrderFinancials(order: Pick<Order, 'items' | 'totalAmount'>) {
+export function computeOrderFinancials(
+  order: Pick<Order, 'items' | 'totalAmount' | 'taxRatePercent'>,
+  storeContent?: Partial<WebsiteContent>
+) {
   const items = Array.isArray(order.items) ? order.items : [];
   const lineSum = items.reduce((sum, item) => {
     const unitPrice = Number(item?.product?.price) || 0;
@@ -28,19 +33,29 @@ export function computeOrderFinancials(order: Pick<Order, 'items' | 'totalAmount
     return sum + unitPrice * qty;
   }, 0);
 
-  const subtotal = Number((lineSum > 0 ? lineSum : Number(order.totalAmount) || 0).toFixed(2));
-  const taxAmount = Number((subtotal * 0.08).toFixed(2));
-  const grandTotal = Number((subtotal + taxAmount).toFixed(2));
+  const rawSubtotal = lineSum > 0 ? lineSum : Number(order.totalAmount) || 0;
+  const effectiveRate = resolveOrderTaxRate(order, storeContent);
+  const breakdown = computeTaxBreakdown(rawSubtotal, effectiveRate);
   const itemCount = items.reduce((sum, item) => sum + Math.max(0, Number(item?.quantity) || 0), 0);
 
-  return { subtotal, taxAmount, grandTotal, itemCount };
+  return {
+    subtotal: breakdown.subtotal,
+    taxRatePercent: breakdown.taxRatePercent,
+    taxAmount: breakdown.taxAmount,
+    grandTotal: breakdown.grandTotal,
+    itemCount,
+  };
 }
 
 export function buildOrderConfirmationEmail(
   order: Order,
   storeContent?: Partial<WebsiteContent>
 ): OrderEmailSummary {
-  const { subtotal, taxAmount, grandTotal, itemCount } = computeOrderFinancials(order);
+  const { subtotal, taxRatePercent, taxAmount, grandTotal, itemCount } = computeOrderFinancials(
+    order,
+    storeContent
+  );
+  const taxRateLabel = formatTaxRateLabel(taxRatePercent);
   const items = Array.isArray(order.items) ? order.items : [];
 
   const brandEmail = storeContent?.contactEmail?.trim() || 'concierge@aromahouse.com';
@@ -225,7 +240,7 @@ export function buildOrderConfirmationEmail(
                         </td>
                       </tr>
                       <tr>
-                        <td style="padding:5px 0;font-size:13px;color:#6E5A49;">Estimated Tax (8%)</td>
+                        <td style="padding:5px 0;font-size:13px;color:#6E5A49;">Estimated Tax (${escapeHtml(taxRateLabel)})</td>
                         <td style="padding:5px 0;font-size:13px;color:#180D09;text-align:right;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;">
                           $${taxAmount.toFixed(2)}
                         </td>
@@ -292,7 +307,7 @@ export function buildOrderConfirmationEmail(
   textLines.push(
     '',
     `Subtotal: $${subtotal.toFixed(2)}`,
-    `Estimated Tax (8%): $${taxAmount.toFixed(2)}`,
+    `Estimated Tax (${taxRateLabel}): $${taxAmount.toFixed(2)}`,
     `Grand Total: $${grandTotal.toFixed(2)}`,
     '',
     `Thank you for brewing with Aroma House Roasters.`,
@@ -304,6 +319,7 @@ export function buildOrderConfirmationEmail(
     htmlBody,
     textBody: textLines.join('\n'),
     subtotal,
+    taxRatePercent,
     taxAmount,
     grandTotal,
     itemCount,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck,
   LogOut,
@@ -31,6 +31,7 @@ import {
 import { useApp } from '../../context/AppContext';
 import { OrderInvoiceModal } from './OrderInvoiceModal';
 import { EmailPreviewModal } from './EmailPreviewModal';
+import { ServerHealthPanel } from './ServerHealthPanel';
 import {
   Product,
   Category,
@@ -40,8 +41,20 @@ import {
   ConversionMergeSource,
   AdminAccount,
   EmailNotificationLog,
+  EmailServiceStatus,
 } from '../../types';
 import { StorageService } from '../../services/storage';
+import { fetchEmailServiceStatusApi } from '../../services/emailApi';
+import { validateEmail } from '../../utils/validation';
+import { downloadOrderInvoicePdf } from '../../utils/invoicePdf';
+import {
+  computeTaxBreakdown,
+  formatTaxRateLabel,
+  normalizeTaxRatePercent,
+  resolveOrderTaxRate,
+  validateTaxRateInput,
+} from '../../utils/tax';
+import { useTaxCalculation } from '../../hooks/useTaxCalculation';
 import {
   getSupabaseConfig,
   saveSupabaseConfig,
@@ -63,6 +76,8 @@ export const AdminDashboard: React.FC = () => {
     conversionLogs,
     emailLogs,
     sendingEmailOrderIds,
+    isSendingTestEmail,
+    isSendingHelloWorld,
     content,
     saveProduct,
     deleteProduct,
@@ -70,11 +85,15 @@ export const AdminDashboard: React.FC = () => {
     deleteCategory,
     updateOrderStatus,
     resendOrderConfirmationEmail,
+    sendTestConfirmationEmail,
+    sendHelloWorldEmail,
     clearEmailLogs,
     saveContent,
     refreshData,
     addToast,
   } = useApp();
+
+  const { taxRateLabel: activeTaxRateLabel, calculateForOrder } = useTaxCalculation();
 
   const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'categories' | 'orders' | 'emails' | 'cms' | 'settings'>('overview');
 
@@ -90,6 +109,7 @@ export const AdminDashboard: React.FC = () => {
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [previewEmailLog, setPreviewEmailLog] = useState<EmailNotificationLog | null>(null);
+  const [isDownloadingOrderPdf, setIsDownloadingOrderPdf] = useState<boolean>(false);
 
   // Order status filter & search filters
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
@@ -97,9 +117,41 @@ export const AdminDashboard: React.FC = () => {
   const [conversionSearch, setConversionSearch] = useState<string>('');
   const [emailStatusFilter, setEmailStatusFilter] = useState<'all' | 'sent' | 'preview' | 'failed'>('all');
   const [emailSearch, setEmailSearch] = useState<string>('');
+  const [emailServiceStatus, setEmailServiceStatus] = useState<EmailServiceStatus | null>(null);
+  const [isLoadingEmailStatus, setIsLoadingEmailStatus] = useState<boolean>(false);
+  const [testEmailRecipient, setTestEmailRecipient] = useState<string>(
+    () => currentUser?.email || content.contactEmail || ''
+  );
+  const [testEmailError, setTestEmailError] = useState<string | null>(null);
+
+  const loadEmailServiceStatus = async () => {
+    setIsLoadingEmailStatus(true);
+    try {
+      const status = await fetchEmailServiceStatusApi(content.contactEmail);
+      setEmailServiceStatus(status);
+    } finally {
+      setIsLoadingEmailStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'emails') {
+      loadEmailServiceStatus();
+    }
+  }, [activeTab, content.contactEmail]);
 
   // Editable CMS State
   const [cmsForm, setCmsForm] = useState<WebsiteContent>({ ...content });
+  const [taxRateInput, setTaxRateInput] = useState<string>(() =>
+    String(normalizeTaxRatePercent(content.taxRatePercent))
+  );
+  const [taxRateError, setTaxRateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCmsForm({ ...content });
+    setTaxRateInput(String(normalizeTaxRatePercent(content.taxRatePercent)));
+    setTaxRateError(null);
+  }, [content]);
 
   // JSON Import state
   const [importJsonText, setImportJsonText] = useState('');
@@ -280,6 +332,35 @@ export const AdminDashboard: React.FC = () => {
     return newLog;
   };
 
+  const handleDownloadOrderPdf = (order: Order) => {
+    if (isDownloadingOrderPdf) return;
+    setIsDownloadingOrderPdf(true);
+    try {
+      const taxSummary = calculateForOrder(order);
+      const result = downloadOrderInvoicePdf(order, content, { taxSummary });
+      addToast(`Downloaded PDF invoice ${result.invoiceNumber}`, 'success');
+    } catch (err: any) {
+      console.error('Order PDF invoice download error:', err);
+      addToast('Could not generate PDF file. Try opening Print Invoice instead.', 'error');
+    } finally {
+      setIsDownloadingOrderPdf(false);
+    }
+  };
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const err = validateEmail(testEmailRecipient, true);
+    if (err) {
+      setTestEmailError(err);
+      return;
+    }
+    setTestEmailError(null);
+    const log = await sendTestConfirmationEmail(testEmailRecipient);
+    if (log) {
+      setPreviewEmailLog(log);
+    }
+  };
+
   const getConversionSourceLabel = (source: ConversionMergeSource) => {
     switch (source) {
       case 'checkout-conversion':
@@ -358,7 +439,20 @@ export const AdminDashboard: React.FC = () => {
   // Handle CMS Save
   const handleSaveCmsSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    saveContent(cmsForm);
+    const taxValidation = validateTaxRateInput(taxRateInput);
+    if (!taxValidation.valid || taxValidation.value === undefined) {
+      setTaxRateError(taxValidation.error || 'Please enter a valid tax rate between 0% and 100%.');
+      addToast(taxValidation.error || 'Please enter a valid tax rate.', 'error');
+      return;
+    }
+    setTaxRateError(null);
+    const updatedContent: WebsiteContent = {
+      ...cmsForm,
+      taxRatePercent: taxValidation.value,
+    };
+    setCmsForm(updatedContent);
+    setTaxRateInput(String(taxValidation.value));
+    saveContent(updatedContent);
   };
 
   // Export JSON Backup
@@ -513,6 +607,17 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
 
+            {/* Server Health & Quick Admin Hello World Test */}
+            <ServerHealthPanel
+              adminEmail={currentUser?.email || content.contactEmail || ''}
+              adminName={currentUser?.name}
+              storeContent={content}
+              isSendingHelloWorld={isSendingHelloWorld}
+              onSendHelloWorld={sendHelloWorldEmail}
+              onOpenEmailLogs={() => setActiveTab('emails')}
+              onPreviewLog={(log) => setPreviewEmailLog(log)}
+            />
+
             {/* Recent Orders Overview */}
             <div className="glass-panel p-6 rounded-2xl border border-[#D6A66A]/20 space-y-4">
               <div className="flex items-center justify-between">
@@ -546,8 +651,8 @@ export const AdminDashboard: React.FC = () => {
                           {order.items.reduce((s, i) => s + i.quantity, 0)} items
                         </td>
                         <td className="py-3 px-3 capitalize">{order.deliveryType}</td>
-                        <td className="py-3 px-3 font-semibold text-[#F5EFE6]">
-                          ${order.totalAmount.toFixed(2)}
+                        <td className="py-3 px-3 font-semibold text-[#F5EFE6] tabular-nums">
+                          ${calculateForOrder(order).grandTotal.toFixed(2)}
                         </td>
                         <td className="py-3 px-3">
                           <span
@@ -957,7 +1062,9 @@ export const AdminDashboard: React.FC = () => {
                             </div>
                           ))}
                         </td>
-                        <td className="py-3 px-4 font-bold text-[#F5EFE6]">${ord.totalAmount.toFixed(2)}</td>
+                        <td className="py-3 px-4 font-bold text-[#F5EFE6] tabular-nums">
+                          ${calculateForOrder(ord).grandTotal.toFixed(2)}
+                        </td>
                         <td className="py-3 px-4">
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold ${
@@ -1011,6 +1118,98 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB 5: CONFIRMATION EMAIL NOTIFICATION LOGS */}
         {activeTab === 'emails' && (
           <div className="space-y-6">
+            {/* Resend Delivery Readiness & Test Email Verification Panel */}
+            <div className="glass-panel p-6 rounded-2xl border border-[#D6A66A]/20 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="font-serif text-xl text-[#F5EFE6]">
+                      Resend Delivery Readiness
+                    </h3>
+
+                    {isLoadingEmailStatus && !emailServiceStatus ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-mono bg-[#24150F] text-[#D9C5AE] border border-[#D6A66A]/20">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        <span>Checking Server...</span>
+                      </span>
+                    ) : emailServiceStatus?.resendConfigured ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-mono font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-500/35 whitespace-nowrap">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Active via Resend</span>
+                      </span>
+                    ) : emailServiceStatus?.smtpConfigured ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-mono font-semibold bg-emerald-950/80 text-emerald-300 border border-emerald-500/35 whitespace-nowrap">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Active via SMTP</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-mono font-semibold bg-amber-950/80 text-[#D6A66A] border border-[#D6A66A]/35 whitespace-nowrap">
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Preview Mode (Server Key Not Set)</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs font-mono text-[#D9C5AE]/75">
+                    Sender Identity:{' '}
+                    <span className="text-[#F5EFE6]">
+                      {emailServiceStatus?.fromAddress || `Aroma House Roasters <${content.contactEmail}>`}
+                    </span>
+                  </p>
+                </div>
+
+                {/* Test Confirmation Email Dispatch Form */}
+                <form
+                  noValidate
+                  onSubmit={handleSendTestEmail}
+                  className="flex flex-col sm:flex-row items-stretch sm:items-start gap-2.5 w-full lg:w-auto"
+                >
+                  <div className="flex-1 sm:w-64">
+                    <input
+                      type="email"
+                      value={testEmailRecipient}
+                      onChange={(e) => {
+                        setTestEmailRecipient(e.target.value);
+                        if (testEmailError) setTestEmailError(null);
+                      }}
+                      placeholder="admin@yourdomain.com"
+                      aria-label="Test email recipient address"
+                      className={`w-full text-xs px-3.5 py-2 bg-[#24150F] border rounded-xl text-[#F5EFE6] placeholder-[#D9C5AE]/40 focus:outline-none transition-colors ${
+                        testEmailError
+                          ? 'border-rose-500/80 focus:border-rose-400'
+                          : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                      }`}
+                    />
+                    {testEmailError && (
+                      <p className="mt-1 text-[11px] font-mono text-rose-400">
+                        {testEmailError}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSendingTestEmail}
+                    className="px-4 py-2 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] disabled:opacity-60 rounded-xl transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    {isSendingTestEmail ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSendingTestEmail ? 'Sending Test...' : 'Send Test Email'}</span>
+                  </button>
+                </form>
+              </div>
+
+              {emailServiceStatus?.warning && (
+                <div className="p-3 rounded-xl bg-[#24150F]/80 border border-[#D6A66A]/20 text-xs text-[#D9C5AE]/85 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-[#D6A66A] shrink-0 mt-0.5" />
+                  <span>{emailServiceStatus.warning}</span>
+                </div>
+              )}
+            </div>
+
             {/* Summary Strip */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="glass-panel p-5 rounded-2xl border border-[#D6A66A]/20 space-y-1.5">
@@ -1114,8 +1313,8 @@ export const AdminDashboard: React.FC = () => {
                 <h3 className="font-serif text-xl text-[#F5EFE6]">No Confirmation Emails Dispatched Yet</h3>
                 <p className="text-xs text-[#D9C5AE]/75 max-w-md mx-auto leading-relaxed">
                   Confirmation emails trigger automatically when an administrator updates an order status to{' '}
-                  <span className="text-[#D6A66A] font-semibold">Confirmed</span>, including itemized drinks,
-                  8% tax, and grand total.
+                  <span className="text-[#D6A66A] font-semibold">Confirmed</span>, including itemized drinks,{' '}
+                  {activeTaxRateLabel} tax, and grand total.
                 </p>
                 <button
                   type="button"
@@ -1184,17 +1383,29 @@ export const AdminDashboard: React.FC = () => {
 
                             <td className="py-3 px-4">
                               <div className="text-[#F5EFE6]">
-                                {log.triggerSource === 'auto-confirm' ? 'Auto on Confirm' : 'Manual Resend'}
+                                {log.triggerSource === 'auto-confirm'
+                                  ? 'Auto on Confirm'
+                                  : log.triggerSource === 'test-dispatch'
+                                  ? 'Test Email'
+                                  : 'Manual Resend'}
                               </div>
-                              <div className="text-[10px] uppercase text-[#D9C5AE]/60">
+                              <div className="text-[10px] uppercase text-[#D9C5AE]/60 truncate max-w-[200px]">
                                 Via {log.deliveryMode}
+                                {log.providerMessageId ? ` · ${log.providerMessageId}` : ''}
                               </div>
                             </td>
 
                             <td className="py-3 px-4 text-right tabular-nums">
                               <div className="font-bold text-[#F5EFE6]">${log.grandTotal.toFixed(2)}</div>
                               <div className="text-[10px] text-[#D9C5AE]/60">
-                                {log.itemCount} {log.itemCount === 1 ? 'item' : 'items'} · incl. 8% tax
+                                {log.itemCount} {log.itemCount === 1 ? 'item' : 'items'} · incl.{' '}
+                                {formatTaxRateLabel(
+                                  resolveOrderTaxRate(
+                                    matchedOrder || { taxRatePercent: log.taxRatePercent },
+                                    content
+                                  )
+                                )}{' '}
+                                tax
                               </div>
                             </td>
 
@@ -1417,6 +1628,102 @@ export const AdminDashboard: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* Pricing & Tax Settings */}
+              <div className="space-y-4 md:col-span-2 pt-4 border-t border-[#D6A66A]/15">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-mono uppercase tracking-widest text-[#D6A66A]">
+                      Pricing &amp; Tax Settings
+                    </h4>
+                    <p className="text-xs text-[#D9C5AE]/75 font-light mt-0.5">
+                      Set the storewide tax percentage used across Cart, Checkout, PDF Invoices, and Order Confirmation Emails.
+                    </p>
+                  </div>
+                </div>
+
+                {(() => {
+                  const previewCheck = validateTaxRateInput(taxRateInput);
+                  const previewRate =
+                    previewCheck.valid && previewCheck.value !== undefined
+                      ? previewCheck.value
+                      : normalizeTaxRatePercent(cmsForm.taxRatePercent);
+                  const sample = computeTaxBreakdown(10, previewRate);
+
+                  return (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                      <div>
+                        <label
+                          htmlFor="cms-tax-rate-percent"
+                          className="block text-[11px] font-mono text-[#D9C5AE] mb-1"
+                        >
+                          Store Tax Rate (%) — Enter 0 for tax-free pricing
+                        </label>
+                        <div className="relative">
+                          <input
+                            id="cms-tax-rate-percent"
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.01"
+                            placeholder="8"
+                            value={taxRateInput}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setTaxRateInput(nextVal);
+                              const check = validateTaxRateInput(nextVal);
+                              if (check.valid && check.value !== undefined) {
+                                setTaxRateError(null);
+                                setCmsForm((prev) => ({ ...prev, taxRatePercent: check.value! }));
+                              } else {
+                                setTaxRateError(check.error || 'Enter a value between 0 and 100.');
+                              }
+                            }}
+                            aria-invalid={Boolean(taxRateError)}
+                            aria-describedby={taxRateError ? 'cms-tax-rate-error' : undefined}
+                            className={`w-full text-xs pl-3.5 pr-9 py-2.5 bg-[#24150F] border rounded-xl text-[#F5EFE6] font-mono tabular-nums focus:outline-none transition-colors ${
+                              taxRateError
+                                ? 'border-rose-500/80 focus:border-rose-400'
+                                : 'border-[#D6A66A]/25 focus:border-[#D6A66A]'
+                            }`}
+                          />
+                          <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-mono text-[#D6A66A]">
+                            %
+                          </span>
+                        </div>
+                        {taxRateError && (
+                          <p
+                            id="cms-tax-rate-error"
+                            role="alert"
+                            className="mt-1.5 text-[11px] font-mono text-rose-400 flex items-center gap-1"
+                          >
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{taxRateError}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="p-3.5 rounded-xl bg-[#24150F]/70 border border-[#D6A66A]/15 space-y-1.5 font-mono text-xs tabular-nums">
+                        <div className="text-[11px] uppercase tracking-wider text-[#D9C5AE]/70">
+                          Live Sample Calculation ($10.00 Order)
+                        </div>
+                        <div className="flex items-center justify-between text-[#D9C5AE]/85">
+                          <span>Subtotal</span>
+                          <span>${sample.subtotal.toFixed(2)}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-[#D9C5AE]/85">
+                          <span>Tax ({formatTaxRateLabel(sample.taxRatePercent)})</span>
+                          <span>${sample.taxAmount.toFixed(2)}</span>
+                        </div>
+                        <div className="flex items-center justify-between font-bold text-[#F5EFE6] pt-1 border-t border-[#D6A66A]/15">
+                          <span>Customer Total (incl. tax)</span>
+                          <span className="text-[#D6A66A]">${sample.grandTotal.toFixed(2)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
 
             <div className="pt-4 flex justify-end">
@@ -1433,6 +1740,17 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB 6: BACKUP & SETTINGS */}
         {activeTab === 'settings' && (
           <div className="space-y-8 max-w-4xl">
+            {/* Server Health & Quick Admin Hello World Test */}
+            <ServerHealthPanel
+              adminEmail={currentUser?.email || content.contactEmail || ''}
+              adminName={currentUser?.name}
+              storeContent={content}
+              isSendingHelloWorld={isSendingHelloWorld}
+              onSendHelloWorld={sendHelloWorldEmail}
+              onOpenEmailLogs={() => setActiveTab('emails')}
+              onPreviewLog={(log) => setPreviewEmailLog(log)}
+            />
+
             {/* Supabase PostgreSQL Integration Card */}
             <form onSubmit={handleSaveSupabaseConfig} className="glass-panel p-6 rounded-2xl border border-[#D6A66A]/20 space-y-4">
               <div className="flex items-start justify-between">
@@ -2203,10 +2521,26 @@ export const AdminDashboard: React.FC = () => {
                   ))}
                 </div>
 
-                <div className="flex justify-between text-sm font-bold text-[#F5EFE6] pt-3 border-t border-[#D6A66A]/20">
-                  <span>Total Amount:</span>
-                  <span className="text-[#D6A66A]">${activeSelectedOrder.totalAmount.toFixed(2)}</span>
-                </div>
+                {(() => {
+                  const breakdown = calculateForOrder(activeSelectedOrder);
+
+                  return (
+                    <div className="space-y-1.5 pt-3 border-t border-[#D6A66A]/20 tabular-nums">
+                      <div className="flex justify-between text-xs text-[#D9C5AE]/80">
+                        <span>Items Subtotal:</span>
+                        <span>${breakdown.itemsSubtotal.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs text-[#D9C5AE]/80">
+                        <span>Estimated Tax ({breakdown.taxRateLabel}):</span>
+                        <span>${breakdown.taxAmount.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm font-bold text-[#F5EFE6] pt-1.5 border-t border-[#D6A66A]/10">
+                        <span>Total (incl. tax):</span>
+                        <span className="text-[#D6A66A]">${breakdown.grandTotal.toFixed(2)}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {(() => {
@@ -2251,11 +2585,25 @@ export const AdminDashboard: React.FC = () => {
 
                     <button
                       type="button"
+                      disabled={isDownloadingOrderPdf}
+                      onClick={() => handleDownloadOrderPdf(activeSelectedOrder)}
+                      className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] disabled:opacity-60 border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      {isDownloadingOrderPdf ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isDownloadingOrderPdf ? 'Generating PDF...' : 'Download PDF'}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => {
                         setSelectedOrder(null);
                         setInvoiceOrder(activeSelectedOrder);
                       }}
-                      className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                      className="px-4 py-2 text-xs uppercase font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] border border-[#D6A66A]/40 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
                     >
                       <Printer className="w-3.5 h-3.5" />
                       <span>Print Invoice</span>
@@ -2264,7 +2612,7 @@ export const AdminDashboard: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setSelectedOrder(null)}
-                      className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl cursor-pointer whitespace-nowrap"
+                      className="px-5 py-2 text-xs uppercase font-semibold text-[#180D09] bg-[#D6A66A] rounded-xl cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Close View
                     </button>
@@ -2290,6 +2638,7 @@ export const AdminDashboard: React.FC = () => {
         onClose={() => setPreviewEmailLog(null)}
         onResend={handleResendConfirmationEmail}
         isResending={Boolean(previewEmailLog && sendingEmailOrderIds.includes(previewEmailLog.orderId))}
+        canResend={Boolean(previewEmailLog && orders.some((o) => o.id === previewEmailLog.orderId))}
       />
       {/* ADMIN ACCOUNT REVOKE CONFIRMATION MODAL */}
       {pendingDeleteAdmin && (

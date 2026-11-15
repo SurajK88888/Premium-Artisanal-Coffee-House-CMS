@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, ShoppingBag, Plus, Minus, Trash2, ArrowRight } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useTaxCalculation } from '../hooks/useTaxCalculation';
 
 export const CartDrawer: React.FC = () => {
   const {
@@ -16,10 +17,9 @@ export const CartDrawer: React.FC = () => {
     navigate,
   } = useApp();
 
-  if (!isCartOpen) return null;
+  const { taxRateLabel, taxAmount: tax, grandTotal } = useTaxCalculation();
 
-  const tax = cartTotal * 0.08;
-  const grandTotal = cartTotal + tax;
+  if (!isCartOpen) return null;
 
   const handleProceed = () => {
     setIsCartOpen(false);
@@ -153,8 +153,8 @@ export const CartDrawer: React.FC = () => {
                   <span>Subtotal</span>
                   <span>${cartTotal.toFixed(2)}</span>
                 </div>
-                <div className="flex justify-between text-[#D9C5AE]/80">
-                  <span>Estimated Tax (8%)</span>
+                <div className="flex justify-between text-[#D9C5AE]/80 tabular-nums">
+                  <span>Estimated Tax ({taxRateLabel})</span>
                   <span>${tax.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-sm font-semibold text-[#F5EFE6] pt-2 border-t border-[#D6A66A]/15">

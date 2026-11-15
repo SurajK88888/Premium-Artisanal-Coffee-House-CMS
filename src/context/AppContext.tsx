@@ -15,7 +15,12 @@ import {
   EmailTriggerSource,
 } from '../types';
 import { StorageService, hashPassword, verifyPassword } from '../services/storage';
-import { dispatchOrderConfirmationEmailApi } from '../services/emailApi';
+import { computeTaxBreakdown, normalizeTaxRatePercent } from '../utils/tax';
+import {
+  dispatchOrderConfirmationEmailApi,
+  sendTestConfirmationEmailApi,
+  sendHelloWorldEmailApi,
+} from '../services/emailApi';
 import {
   syncOrderToSupabase,
   fetchOrdersFromSupabase,
@@ -29,6 +34,9 @@ import {
   fetchCustomerFromSupabase,
   syncAdminToSupabase,
   fetchAdminFromSupabase,
+  syncEmailLogToSupabase,
+  fetchEmailLogsFromSupabase,
+  clearEmailLogsInSupabase,
 } from '../services/supabase';
 import {
   validateRegistrationOnServer,
@@ -59,6 +67,8 @@ interface AppContextType {
   conversionLogs: GuestConversionLog[];
   emailLogs: EmailNotificationLog[];
   sendingEmailOrderIds: string[];
+  isSendingTestEmail: boolean;
+  isSendingHelloWorld: boolean;
   content: WebsiteContent;
   testimonials: Testimonial[];
   cart: CartItem[];
@@ -122,6 +132,8 @@ interface AppContextType {
   }) => Order;
   updateOrderStatus: (orderId: string, status: OrderStatus) => void;
   resendOrderConfirmationEmail: (orderId: string) => Promise<EmailNotificationLog | null>;
+  sendTestConfirmationEmail: (recipientEmail: string) => Promise<EmailNotificationLog | null>;
+  sendHelloWorldEmail: (recipientEmail: string, adminName?: string) => Promise<EmailNotificationLog | null>;
   clearEmailLogs: () => void;
   saveProduct: (prod: Product) => void;
   deleteProduct: (id: string) => void;
@@ -143,6 +155,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [conversionLogs, setConversionLogs] = useState<GuestConversionLog[]>([]);
   const [emailLogs, setEmailLogs] = useState<EmailNotificationLog[]>([]);
   const [sendingEmailOrderIds, setSendingEmailOrderIds] = useState<string[]>([]);
+  const [isSendingTestEmail, setIsSendingTestEmail] = useState<boolean>(false);
+  const [isSendingHelloWorld, setIsSendingHelloWorld] = useState<boolean>(false);
   const [content, setContent] = useState<WebsiteContent>(StorageService.getWebsiteContent());
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   
@@ -247,11 +261,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     window.addEventListener('aroma_storage_update', handleStorageUpdate);
     window.addEventListener('storage', handleCrossTabStorage);
 
-    // Sync latest orders from Supabase on mount and subscribe to live order status changes
+    // Sync latest orders and email logs from Supabase on mount and subscribe to live order status changes
     let unsubscribeRealtime = () => {};
     if (isSupabaseConfigured()) {
       fetchOrdersFromSupabase().catch((err) => {
         console.warn('Initial Supabase orders sync skipped:', err);
+      });
+      fetchEmailLogsFromSupabase().catch((err) => {
+        console.warn('Initial Supabase email logs sync skipped:', err);
       });
       unsubscribeRealtime = subscribeToOrderUpdates(() => {
         fetchOrdersFromSupabase().catch((err) => {
@@ -268,11 +285,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
-  // Re-sync orders from Supabase when entering Admin Console
+  // Re-sync orders and email logs from Supabase when entering Admin Console
   useEffect(() => {
     if (currentRoute === 'admin' && isSupabaseConfigured()) {
       fetchOrdersFromSupabase().catch((err) => {
         console.warn('Admin Supabase orders sync failed:', err);
+      });
+      fetchEmailLogsFromSupabase().catch((err) => {
+        console.warn('Admin Supabase email logs sync failed:', err);
       });
     }
   }, [currentRoute]);
@@ -884,6 +904,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCustomerName(orderInfo.customerName);
     setCustomerEmail(orderInfo.customerEmail);
 
+    const latestContent = StorageService.getWebsiteContent();
+    const appliedTaxRate = normalizeTaxRatePercent(latestContent.taxRatePercent);
+    const { subtotal: cleanSubtotal, taxAmount } = computeTaxBreakdown(cartTotal, appliedTaxRate);
+
     const newOrder = StorageService.createOrder({
       customerId: currentCustomer?.id,
       customerRole: currentCustomer ? 'Member' : 'Guest',
@@ -895,7 +919,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       deliveryAddress: orderInfo.deliveryAddress,
       specialNotes: orderInfo.specialNotes,
       items: [...cart],
-      totalAmount: Number(cartTotal.toFixed(2)),
+      totalAmount: cleanSubtotal,
+      taxRatePercent: appliedTaxRate,
+      taxAmount,
     });
 
     // Award loyalty points to logged in customer
@@ -938,6 +964,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         const latestContent = StorageService.getWebsiteContent();
         const result = await dispatchOrderConfirmationEmailApi(order, latestContent, triggerSource);
         StorageService.addEmailLog(result.log);
+        syncEmailLogToSupabase(result.log).catch(console.warn);
         refreshData();
 
         if (result.log.status === 'sent') {
@@ -976,8 +1003,103 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     [orders, dispatchConfirmationEmail, addToast]
   );
 
+  const sendTestConfirmationEmail = useCallback(
+    async (recipientEmail: string): Promise<EmailNotificationLog | null> => {
+      const cleanEmail = recipientEmail.trim().toLowerCase();
+      if (!cleanEmail) {
+        addToast('Please enter a recipient email address for the test email.', 'error');
+        return null;
+      }
+
+      setIsSendingTestEmail(true);
+      try {
+        const latestContent = StorageService.getWebsiteContent();
+        const result = await sendTestConfirmationEmailApi(
+          cleanEmail,
+          currentUser?.name || 'Atelier Admin Test',
+          latestContent
+        );
+        StorageService.addEmailLog(result.log);
+        syncEmailLogToSupabase(result.log).catch(console.warn);
+        refreshData();
+
+        if (result.log.status === 'sent') {
+          addToast(
+            `Live Resend test email sent to ${result.log.recipientEmail}${
+              result.log.providerMessageId ? ` (ID: ${result.log.providerMessageId})` : ''
+            }`,
+            'success'
+          );
+        } else if (result.log.status === 'preview') {
+          addToast(
+            `Test email captured in Preview Mode for ${result.log.recipientEmail}`,
+            'info'
+          );
+        } else {
+          addToast(
+            `Resend test failed: ${result.error || result.log.errorMessage || 'Check Resend domain or API key'}`,
+            'error'
+          );
+        }
+
+        return result.log;
+      } finally {
+        setIsSendingTestEmail(false);
+      }
+    },
+    [addToast, currentUser?.name, refreshData]
+  );
+
+  const sendHelloWorldEmail = useCallback(
+    async (recipientEmail: string, adminName?: string): Promise<EmailNotificationLog | null> => {
+      const cleanEmail = recipientEmail.trim().toLowerCase();
+      if (!cleanEmail) {
+        addToast('Administrator email address is required to send a Hello World test.', 'error');
+        return null;
+      }
+
+      setIsSendingHelloWorld(true);
+      try {
+        const latestContent = StorageService.getWebsiteContent();
+        const result = await sendHelloWorldEmailApi(
+          cleanEmail,
+          adminName || currentUser?.name || 'Administrator',
+          latestContent
+        );
+        StorageService.addEmailLog(result.log);
+        syncEmailLogToSupabase(result.log).catch(console.warn);
+        refreshData();
+
+        if (result.log.status === 'sent') {
+          addToast(
+            `Hello World email sent to ${result.log.recipientEmail}${
+              result.log.providerMessageId ? ` (ID: ${result.log.providerMessageId})` : ''
+            }`,
+            'success'
+          );
+        } else if (result.log.status === 'preview') {
+          addToast(
+            `Hello World email logged in Preview Mode for ${result.log.recipientEmail}`,
+            'info'
+          );
+        } else {
+          addToast(
+            `Hello World email failed: ${result.error || result.log.errorMessage || 'Check Resend API key or domain'}`,
+            'error'
+          );
+        }
+
+        return result.log;
+      } finally {
+        setIsSendingHelloWorld(false);
+      }
+    },
+    [addToast, currentUser?.name, refreshData]
+  );
+
   const clearEmailLogs = useCallback(() => {
     StorageService.clearEmailLogs();
+    clearEmailLogsInSupabase().catch(console.warn);
     refreshData();
     addToast('Email notification log cleared', 'info');
   }, [refreshData, addToast]);
@@ -1091,6 +1213,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         conversionLogs,
         emailLogs,
         sendingEmailOrderIds,
+        isSendingTestEmail,
+        isSendingHelloWorld,
         content,
         testimonials,
         cart,
@@ -1129,6 +1253,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         submitOrder,
         updateOrderStatus,
         resendOrderConfirmationEmail,
+        sendTestConfirmationEmail,
+        sendHelloWorldEmail,
         clearEmailLogs,
         saveProduct,
         deleteProduct,

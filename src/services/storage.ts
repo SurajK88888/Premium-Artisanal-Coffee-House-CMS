@@ -12,6 +12,7 @@ import {
   ConversionMergeSource,
   EmailNotificationLog,
 } from '../types';
+import { DEFAULT_TAX_RATE_PERCENT, normalizeTaxRatePercent } from '../utils/tax';
 
 const STORAGE_KEYS = {
   PRODUCTS: 'aroma_products_v1',
@@ -263,6 +264,7 @@ const INITIAL_CONTENT: WebsiteContent = {
   openingHoursWeekends: 'Sat — Sun: 7:30 AM — 9:00 PM',
   instagramUrl: 'https://instagram.com',
   twitterUrl: 'https://x.com',
+  taxRatePercent: DEFAULT_TAX_RATE_PERCENT,
 };
 
 const INITIAL_TESTIMONIALS: Testimonial[] = [
@@ -596,6 +598,30 @@ export const StorageService = {
     emitChange();
   },
 
+  mergeEmailLogsFromRemote(remoteLogs: EmailNotificationLog[]): EmailNotificationLog[] {
+    const localLogs = this.getEmailLogs();
+    const mergedMap = new Map<string, EmailNotificationLog>();
+
+    for (const log of localLogs) {
+      mergedMap.set(log.id, log);
+    }
+    for (const remote of remoteLogs) {
+      mergedMap.set(remote.id, remote);
+    }
+
+    const merged = Array.from(mergedMap.values())
+      .sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime())
+      .slice(0, 200);
+
+    const prevJson = JSON.stringify(localLogs);
+    const nextJson = JSON.stringify(merged);
+    if (prevJson !== nextJson) {
+      localStorage.setItem(STORAGE_KEYS.EMAIL_LOGS, nextJson);
+      emitChange();
+    }
+    return merged;
+  },
+
   linkGuestOrdersToMember(
     email: string,
     customerId: string,
@@ -723,16 +749,28 @@ export const StorageService = {
         localStorage.setItem(STORAGE_KEYS.CONTENT, JSON.stringify(INITIAL_CONTENT));
         return INITIAL_CONTENT;
       }
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      return {
+        ...INITIAL_CONTENT,
+        ...parsed,
+        taxRatePercent: normalizeTaxRatePercent(
+          parsed?.taxRatePercent,
+          INITIAL_CONTENT.taxRatePercent
+        ),
+      };
     } catch {
       return INITIAL_CONTENT;
     }
   },
 
   saveWebsiteContent(content: WebsiteContent): WebsiteContent {
-    localStorage.setItem(STORAGE_KEYS.CONTENT, JSON.stringify(content));
+    const normalized: WebsiteContent = {
+      ...content,
+      taxRatePercent: normalizeTaxRatePercent(content.taxRatePercent, INITIAL_CONTENT.taxRatePercent),
+    };
+    localStorage.setItem(STORAGE_KEYS.CONTENT, JSON.stringify(normalized));
     emitChange();
-    return content;
+    return normalized;
   },
 
   // TESTIMONIALS

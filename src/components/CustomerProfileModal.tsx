@@ -10,7 +10,6 @@ import {
   RotateCcw,
   Sparkles,
   Search,
-  Database,
   ChevronRight,
   MapPin,
   Flame,
@@ -26,15 +25,18 @@ import {
   ShieldCheck,
   Eye,
   EyeOff,
+  Download,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Order, OrderStatus } from '../types';
 import { MonthlySpendingChart } from './MonthlySpendingChart';
-import { fetchCustomerOrders, isSupabaseConfigured } from '../services/supabase';
+import { fetchCustomerOrders } from '../services/supabase';
 import {
   CHECKOUT_GUEST_REGISTERED_EVENT,
   POST_REGISTRATION_SYNC_EVENT,
 } from '../hooks/useCheckoutAccountSync';
+import { useTaxCalculation, type OrderTaxSummary } from '../hooks/useTaxCalculation';
+import { downloadOrderInvoicePdf } from '../utils/invoicePdf';
 import {
   validateName,
   validateEmail,
@@ -63,7 +65,10 @@ export const CustomerProfileModal: React.FC = () => {
     addToast,
     navigate,
     orders: globalOrders,
+    content,
   } = useApp();
+
+  const { calculateForOrder } = useTaxCalculation();
 
   // Authentication State
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'guest'>('signin');
@@ -84,9 +89,9 @@ export const CustomerProfileModal: React.FC = () => {
   const [lookupEmailTouched, setLookupEmailTouched] = useState(false);
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [isUsingSupabase, setIsUsingSupabase] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [downloadingPdfOrderId, setDownloadingPdfOrderId] = useState<string | null>(null);
 
   // Preferred Coffee settings
   const [editName, setEditName] = useState('');
@@ -135,7 +140,6 @@ export const CustomerProfileModal: React.FC = () => {
     try {
       const res = await fetchCustomerOrders(emailToSearch);
       setCustomerOrders(res.orders);
-      setIsUsingSupabase(res.isUsingSupabase);
       if (res.orders.length > 0) {
         setExpandedOrderId((prev) =>
           prev && res.orders.some((o) => o.id === prev) ? prev : res.orders[0].id
@@ -507,6 +511,21 @@ export const CustomerProfileModal: React.FC = () => {
     });
     setIsProfileOpen(false);
     addToast(`Reordered ${order.items.length} items from Order #${order.id}`, 'success');
+  };
+
+  const handleDownloadOrderPdf = (order: Order, precomputedTax?: OrderTaxSummary) => {
+    if (downloadingPdfOrderId) return;
+    setDownloadingPdfOrderId(order.id);
+    try {
+      const taxSummary = precomputedTax ?? calculateForOrder(order);
+      const result = downloadOrderInvoicePdf(order, content, { taxSummary });
+      addToast(`Downloaded PDF invoice ${result.invoiceNumber}`, 'success');
+    } catch (err: any) {
+      console.error('Customer order PDF invoice download error:', err);
+      addToast('Could not generate PDF invoice right now. Please try again.', 'error');
+    } finally {
+      setDownloadingPdfOrderId(null);
+    }
   };
 
   const handleConvertGuestOrderToAccount = async (e: React.FormEvent, sourceOrder: Order) => {
@@ -1073,9 +1092,9 @@ export const CustomerProfileModal: React.FC = () => {
                 </button>
               </div>
 
-              {/* Real-time Data Source Badge & Guest Toggle */}
-              <div className="flex items-center gap-3">
-                {!currentCustomer && (
+              {/* Guest Sign-In Toggle */}
+              {!currentCustomer && (
+                <div className="flex items-center gap-3">
                   <button
                     onClick={() => setAuthMode('signin')}
                     className="text-xs text-[#D6A66A] hover:underline cursor-pointer flex items-center gap-1 font-mono"
@@ -1083,21 +1102,8 @@ export const CustomerProfileModal: React.FC = () => {
                     <LogIn className="w-3.5 h-3.5" />
                     <span>Member Sign In</span>
                   </button>
-                )}
-
-                <div className="flex items-center gap-2 text-[11px] text-[#D9C5AE]/80 font-mono">
-                  <Database className="w-3.5 h-3.5 text-[#D6A66A]" />
-                  <span>
-                    {isUsingSupabase ? (
-                      <span className="text-emerald-400 font-semibold">Supabase PostgreSQL Live</span>
-                    ) : isSupabaseConfigured() ? (
-                      <span className="text-amber-400">Supabase Connected</span>
-                    ) : (
-                      <span className="text-[#D6A66A]">Atelier Storage (Isomorphic)</span>
-                    )}
-                  </span>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Body Content */}
@@ -1338,10 +1344,8 @@ export const CustomerProfileModal: React.FC = () => {
                         const isExpanded = expandedOrderId === order.id;
                         const badge = getStatusBadge(order.orderStatus);
                         const step = getStatusStep(order.orderStatus);
-                        const isMemberOrder =
-                          order.customerRole === 'Member' ||
-                          order.isGuest === false ||
-                          Boolean(order.customerId);
+                        const orderTax = calculateForOrder(order);
+                        const isMemberOrder = orderTax.isMemberOrder;
 
                         return (
                           <div
@@ -1389,9 +1393,14 @@ export const CustomerProfileModal: React.FC = () => {
                               </div>
 
                               <div className="flex items-center justify-between sm:justify-end gap-4">
-                                <span className="font-mono text-base font-bold text-[#D6A66A]">
-                                  ${order.totalAmount.toFixed(2)}
-                                </span>
+                                <div className="text-right tabular-nums">
+                                  <span className="font-mono text-base font-bold text-[#D6A66A] block">
+                                    ${orderTax.grandTotal.toFixed(2)}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-[#D9C5AE]/65 block">
+                                    incl. {orderTax.taxRateLabel} tax
+                                  </span>
+                                </div>
                                 <div
                                   className={`w-7 h-7 rounded-full glass-panel flex items-center justify-center text-[#D9C5AE] transition-transform duration-300 ${
                                     isExpanded ? 'rotate-90 text-[#D6A66A]' : ''
@@ -1514,11 +1523,46 @@ export const CustomerProfileModal: React.FC = () => {
                                   </div>
                                 </div>
 
-                                {/* Reorder Button */}
-                                <div className="pt-2 flex justify-end">
+                                {/* Order Pricing Summary Breakdown */}
+                                <div className="p-3.5 bg-[#180D09]/50 rounded-xl border border-[#D6A66A]/15 space-y-1.5 font-mono text-xs tabular-nums">
+                                  <div className="flex justify-between text-[#D9C5AE]/80">
+                                    <span>Items Subtotal</span>
+                                    <span>${orderTax.itemsSubtotal.toFixed(2)}</span>
+                                  </div>
+                                  <div className="flex justify-between text-[#D9C5AE]/80">
+                                    <span>Estimated Tax ({orderTax.taxRateLabel})</span>
+                                    <span>${orderTax.taxAmount.toFixed(2)}</span>
+                                  </div>
+                                  <div className="flex justify-between text-sm font-bold text-[#F5EFE6] pt-1.5 border-t border-[#D6A66A]/15">
+                                    <span>Total (incl. tax)</span>
+                                    <span className="text-[#D6A66A]">${orderTax.grandTotal.toFixed(2)}</span>
+                                  </div>
+                                </div>
+
+                                {/* Order Actions */}
+                                <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5">
                                   <button
+                                    type="button"
+                                    disabled={downloadingPdfOrderId === order.id}
+                                    onClick={() => handleDownloadOrderPdf(order, orderTax)}
+                                    className="px-4 py-2 text-xs uppercase tracking-wider font-semibold text-[#D6A66A] hover:text-[#180D09] bg-[#24150F] hover:bg-[#D6A66A] disabled:opacity-60 border border-[#D6A66A]/40 rounded-xl transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap shrink-0 active:scale-95"
+                                  >
+                                    {downloadingPdfOrderId === order.id ? (
+                                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {downloadingPdfOrderId === order.id
+                                        ? 'Generating PDF...'
+                                        : 'Download PDF'}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
                                     onClick={() => handleReorder(order)}
-                                    className="px-4 py-2 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all cursor-pointer flex items-center gap-2 shadow-md active:scale-95"
+                                    className="px-4 py-2 text-xs uppercase tracking-wider font-semibold text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] rounded-xl transition-all cursor-pointer flex items-center gap-2 shadow-md whitespace-nowrap shrink-0 active:scale-95"
                                   >
                                     <RotateCcw className="w-3.5 h-3.5" />
                                     <span>1-Click Reorder This Roast</span>

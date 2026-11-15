@@ -25,6 +25,7 @@ import {
 } from '../utils/validation';
 import { validateOrderOnServer } from '../services/validationApi';
 import { useCheckoutAccountSync } from '../hooks/useCheckoutAccountSync';
+import { useTaxCalculation } from '../hooks/useTaxCalculation';
 
 export const CheckoutModal: React.FC = () => {
   const {
@@ -90,12 +91,11 @@ export const CheckoutModal: React.FC = () => {
     }
   }, [currentCustomer, deliveryType, isCheckoutOpen]);
 
-  if (!isCheckoutOpen) return null;
-
   const effectiveDeliveryType: 'pickup' | 'delivery' = isGuest ? 'pickup' : deliveryType;
-  const tax = cartTotal * 0.08;
   const deliveryFee = effectiveDeliveryType === 'delivery' ? 3.5 : 0;
-  const grandTotal = cartTotal + tax + deliveryFee;
+  const { taxRateLabel, taxAmount: tax, grandTotal } = useTaxCalculation({ deliveryFee });
+
+  if (!isCheckoutOpen) return null;
 
   const validateCheckoutField = (
     field: 'name' | 'phone' | 'email' | 'address' | 'specialNotes',
@@ -770,7 +770,7 @@ export const CheckoutModal: React.FC = () => {
                   <span>${cartTotal.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between text-[#D9C5AE]/80">
-                  <span>State &amp; City Tax (8%)</span>
+                  <span>State &amp; City Tax ({taxRateLabel})</span>
                   <span>${tax.toFixed(2)}</span>
                 </div>
                 {effectiveDeliveryType === 'delivery' && (

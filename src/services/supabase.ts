@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { Order, OrderStatus } from '../types';
+import { EmailNotificationLog, Order, OrderStatus } from '../types';
 import { StorageService } from './storage';
 
 const STORAGE_KEY_SUPABASE_CONFIG = 'aroma_supabase_config_v1';
@@ -86,6 +86,7 @@ const ORDER_SELECT_EXTENDED = `
   delivery_type,
   delivery_address,
   total_amount,
+  tax_rate_percent,
   order_status,
   special_notes,
   created_at,
@@ -143,6 +144,10 @@ function mapSupabaseOrderRow(row: any): Order {
     deliveryType: row.delivery_type || 'pickup',
     deliveryAddress: row.delivery_address,
     totalAmount: parseFloat(row.total_amount) || 0,
+    taxRatePercent:
+      row.tax_rate_percent !== undefined && row.tax_rate_percent !== null
+        ? Number(row.tax_rate_percent)
+        : undefined,
     orderStatus: (row.order_status as OrderStatus) || 'pending',
     specialNotes: row.special_notes,
     createdAt: row.created_at,
@@ -317,6 +322,9 @@ export async function syncOrderToSupabase(order: Order): Promise<boolean> {
       customer_id: order.customerId || null,
       customer_role: isMember ? 'Member' : 'Guest',
       is_guest: !isMember,
+      ...(typeof order.taxRatePercent === 'number' && Number.isFinite(order.taxRatePercent)
+        ? { tax_rate_percent: order.taxRatePercent }
+        : {}),
     };
 
     let { error: orderError } = await client
@@ -1088,6 +1096,119 @@ export async function syncCatalogToSupabase(): Promise<{
       adminsCount: 0,
       error: err?.message || 'Unknown error during Supabase sync',
     };
+  }
+}
+
+export async function syncEmailLogToSupabase(log: EmailNotificationLog): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  try {
+    const basePayload = {
+      id: log.id,
+      order_id: log.orderId,
+      recipient_email: log.recipientEmail,
+      recipient_name: log.recipientName,
+      subject: log.subject,
+      delivery_mode: log.deliveryMode,
+      status: log.status,
+      trigger_source: log.triggerSource,
+      provider_message_id: log.providerMessageId || null,
+      error_message: log.errorMessage || null,
+      subtotal: log.subtotal,
+      tax_amount: log.taxAmount,
+      grand_total: log.grandTotal,
+      item_count: log.itemCount,
+      html_body: log.htmlBody,
+      text_body: log.textBody,
+      sent_at: log.sentAt,
+    };
+
+    const extendedPayload = {
+      ...basePayload,
+      ...(typeof log.taxRatePercent === 'number' && Number.isFinite(log.taxRatePercent)
+        ? { tax_rate_percent: log.taxRatePercent }
+        : {}),
+    };
+
+    let { error } = await client
+      .from('email_logs')
+      .upsert(extendedPayload, { onConflict: 'id' });
+
+    if (error && isMissingColumnError(error)) {
+      const retry = await client
+        .from('email_logs')
+        .upsert(basePayload, { onConflict: 'id' });
+      error = retry.error;
+    }
+
+    if (error) {
+      // Non-fatal if email_logs table has not been migrated yet
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchEmailLogsFromSupabase(): Promise<EmailNotificationLog[]> {
+  const client = getSupabaseClient();
+  if (!client) return StorageService.getEmailLogs();
+
+  try {
+    const { data, error } = await client
+      .from('email_logs')
+      .select('*')
+      .order('sent_at', { ascending: false })
+      .limit(200);
+
+    if (error || !Array.isArray(data)) {
+      return StorageService.getEmailLogs();
+    }
+
+    const mapped: EmailNotificationLog[] = data.map((row: any) => ({
+      id: String(row.id),
+      orderId: String(row.order_id),
+      recipientEmail: String(row.recipient_email || ''),
+      recipientName: String(row.recipient_name || 'Valued Guest'),
+      subject: String(row.subject || ''),
+      deliveryMode: row.delivery_mode || 'preview',
+      status: row.status || 'preview',
+      triggerSource: row.trigger_source || 'auto-confirm',
+      providerMessageId: row.provider_message_id || undefined,
+      errorMessage: row.error_message || undefined,
+      subtotal: Number(row.subtotal) || 0,
+      taxRatePercent:
+        row.tax_rate_percent !== undefined && row.tax_rate_percent !== null
+          ? Number(row.tax_rate_percent)
+          : undefined,
+      taxAmount: Number(row.tax_amount) || 0,
+      grandTotal: Number(row.grand_total) || 0,
+      itemCount: Number(row.item_count) || 0,
+      htmlBody: String(row.html_body || ''),
+      textBody: String(row.text_body || ''),
+      sentAt: String(row.sent_at || new Date().toISOString()),
+    }));
+
+    return StorageService.mergeEmailLogsFromRemote(mapped);
+  } catch {
+    return StorageService.getEmailLogs();
+  }
+}
+
+export async function clearEmailLogsInSupabase(): Promise<boolean> {
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  try {
+    const { error } = await client
+      .from('email_logs')
+      .delete()
+      .neq('id', '');
+    return !error;
+  } catch {
+    return false;
   }
 }
 

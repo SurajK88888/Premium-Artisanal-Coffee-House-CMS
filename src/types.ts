@@ -55,6 +55,8 @@ export interface Order {
   deliveryAddress?: string;
   items: CartItem[];
   totalAmount: number;
+  taxRatePercent?: number;
+  taxAmount?: number;
   orderStatus: OrderStatus;
   specialNotes?: string;
   createdAt: string;
@@ -95,6 +97,7 @@ export interface WebsiteContent {
   openingHoursWeekends: string;
   instagramUrl: string;
   twitterUrl: string;
+  taxRatePercent: number;
 }
 
 export type AccountRole = 'Admin' | 'Member' | 'Guest';
@@ -171,7 +174,38 @@ export type EmailDeliveryStatus = 'sent' | 'preview' | 'failed';
 
 export type EmailDeliveryMode = 'resend' | 'smtp' | 'preview';
 
-export type EmailTriggerSource = 'auto-confirm' | 'manual-resend';
+export type EmailTriggerSource = 'auto-confirm' | 'manual-resend' | 'test-dispatch';
+
+export interface EmailServiceStatus {
+  provider: EmailDeliveryMode;
+  resendConfigured: boolean;
+  smtpConfigured: boolean;
+  fromAddress: string;
+  usingCustomFrom: boolean;
+  warning?: string;
+}
+
+export type ResendKeyValidity =
+  | 'valid_full'
+  | 'valid_sending'
+  | 'invalid'
+  | 'malformed'
+  | 'missing'
+  | 'unreachable';
+
+export interface ServerHealthReport {
+  serverOk: boolean;
+  checkedAt: string;
+  environment: string;
+  keyPresent: boolean;
+  keyFormatValid: boolean;
+  keyValidity: ResendKeyValidity;
+  provider: EmailDeliveryMode;
+  fromAddress: string;
+  usingCustomFrom: boolean;
+  verifiedDomainsCount?: number;
+  detailMessage: string;
+}
 
 export interface EmailNotificationLog {
   id: string;
@@ -185,6 +219,7 @@ export interface EmailNotificationLog {
   providerMessageId?: string;
   errorMessage?: string;
   subtotal: number;
+  taxRatePercent?: number;
   taxAmount: number;
   grandTotal: number;
   itemCount: number;

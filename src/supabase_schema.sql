@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS public.orders (
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_id TEXT;
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_role TEXT NOT NULL DEFAULT 'Guest';
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS is_guest BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tax_rate_percent NUMERIC(6,2);
 
 -- 4. ORDER ITEMS TABLE
 CREATE TABLE IF NOT EXISTS public.order_items (
@@ -124,6 +125,31 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   user_row TEXT NOT NULL DEFAULT 'customer',
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
+
+-- 8. EMAIL NOTIFICATION LOGS TABLE (Resend & Confirmation Audit Trail)
+CREATE TABLE IF NOT EXISTS public.email_logs (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  recipient_email TEXT NOT NULL,
+  recipient_name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL DEFAULT 'preview',
+  status TEXT NOT NULL DEFAULT 'preview',
+  trigger_source TEXT NOT NULL DEFAULT 'auto-confirm',
+  provider_message_id TEXT,
+  error_message TEXT,
+  subtotal NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+  tax_rate_percent NUMERIC(6,2),
+  tax_amount NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+  grand_total NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+  item_count INT NOT NULL DEFAULT 0,
+  html_body TEXT NOT NULL,
+  text_body TEXT NOT NULL,
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+ALTER TABLE public.email_logs ADD COLUMN IF NOT EXISTS tax_rate_percent NUMERIC(6,2);
+CREATE INDEX IF NOT EXISTS email_logs_order_id_idx ON public.email_logs (order_id);
+CREATE INDEX IF NOT EXISTS email_logs_sent_at_idx ON public.email_logs (sent_at DESC);
 
 -- Safely migrate pre-existing Supabase starter `profiles` / account tables
 DO $$
@@ -220,6 +246,7 @@ ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.admins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.email_logs ENABLE ROW LEVEL SECURITY;
 
 -- Categories Policies
 DROP POLICY IF EXISTS "Public can view active categories" ON public.categories;
@@ -299,3 +326,16 @@ CREATE POLICY "Allow update profiles" ON public.profiles FOR UPDATE USING (true)
 
 DROP POLICY IF EXISTS "Allow delete profiles" ON public.profiles;
 CREATE POLICY "Allow delete profiles" ON public.profiles FOR DELETE USING (true);
+
+-- Email Notification Logs Policies
+DROP POLICY IF EXISTS "Public can view email_logs" ON public.email_logs;
+CREATE POLICY "Public can view email_logs" ON public.email_logs FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "Allow insert email_logs" ON public.email_logs;
+CREATE POLICY "Allow insert email_logs" ON public.email_logs FOR INSERT WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow update email_logs" ON public.email_logs;
+CREATE POLICY "Allow update email_logs" ON public.email_logs FOR UPDATE USING (true);
+
+DROP POLICY IF EXISTS "Allow delete email_logs" ON public.email_logs;
+CREATE POLICY "Allow delete email_logs" ON public.email_logs FOR DELETE USING (true);

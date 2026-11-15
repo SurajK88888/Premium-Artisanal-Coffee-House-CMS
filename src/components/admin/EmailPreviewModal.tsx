@@ -17,6 +17,7 @@ interface EmailPreviewModalProps {
   onClose: () => void;
   onResend: (orderId: string) => Promise<EmailNotificationLog | null>;
   isResending: boolean;
+  canResend?: boolean;
 }
 
 export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
@@ -24,6 +25,7 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
   onClose,
   onResend,
   isResending,
+  canResend = true,
 }) => {
   const [viewMode, setViewMode] = useState<'html' | 'text'>('html');
 
@@ -37,6 +39,13 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
     minute: '2-digit',
     second: '2-digit',
   });
+
+  const triggerLabel =
+    log.triggerSource === 'auto-confirm'
+      ? 'Auto on Confirm'
+      : log.triggerSource === 'test-dispatch'
+      ? 'Test Email'
+      : 'Manual Resend';
 
   const statusMeta =
     log.status === 'sent'
@@ -92,19 +101,21 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
               <span>{statusMeta.label}</span>
             </span>
 
-            <button
-              type="button"
-              onClick={() => onResend(log.orderId)}
-              disabled={isResending}
-              className="px-3.5 py-2 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] disabled:opacity-60 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              {isResending ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
-              )}
-              <span>{isResending ? 'Sending...' : 'Resend Email'}</span>
-            </button>
+            {canResend && log.triggerSource !== 'test-dispatch' && (
+              <button
+                type="button"
+                onClick={() => onResend(log.orderId)}
+                disabled={isResending}
+                className="px-3.5 py-2 text-xs font-semibold uppercase tracking-wider text-[#180D09] bg-[#D6A66A] hover:bg-[#c99557] disabled:opacity-60 rounded-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                {isResending ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>{isResending ? 'Sending...' : 'Resend Email'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -134,9 +145,9 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
             <div className="text-[#F5EFE6] truncate" title={log.subject}>
               {log.subject}
             </div>
-            <div className="text-[#D9C5AE]/70">
-              Mode: <span className="uppercase">{log.deliveryMode}</span> ·{' '}
-              {log.triggerSource === 'auto-confirm' ? 'Auto on Confirm' : 'Manual Resend'}
+            <div className="text-[#D9C5AE]/70 truncate">
+              Mode: <span className="uppercase">{log.deliveryMode}</span> · {triggerLabel}
+              {log.providerMessageId ? ` · ID: ${log.providerMessageId}` : ''}
             </div>
           </div>
 
@@ -145,7 +156,9 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
               Financial Summary ({log.itemCount} {log.itemCount === 1 ? 'item' : 'items'})
             </span>
             <div className="text-[#D9C5AE]/80 tabular-nums">
-              Subtotal ${log.subtotal.toFixed(2)} + Tax ${log.taxAmount.toFixed(2)}
+              Subtotal ${log.subtotal.toFixed(2)} + Tax
+              {typeof log.taxRatePercent === 'number' ? ` (${Number(log.taxRatePercent.toFixed(2))}%)` : ''}{' '}
+              ${log.taxAmount.toFixed(2)}
             </div>
             <div className="text-[#D6A66A] font-bold tabular-nums">
               Grand Total: ${log.grandTotal.toFixed(2)}
